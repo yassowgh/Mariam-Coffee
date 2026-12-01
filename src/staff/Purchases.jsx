@@ -38,7 +38,7 @@ export default function Purchases() {
     ['mine', `My requests${waitingMine.length ? ` (${waitingMine.length} to send)` : ''}`],
     ...(roles.owner ? [['approve', `To approve${toApprove.length ? ` (${toApprove.length})` : ''}`]] : []),
     ...(roles.checker ? [['check', `Check invoices${toCheck.length ? ` (${toCheck.length})` : ''}`]] : []),
-    ...(roles.viewer ? [['all', 'All requests'], ['tracker', 'Spend tracker'], ['budgets', 'Budgets']] : []),
+    ...(roles.viewer ? [['all', 'All requests'], ['tracker', 'Spend tracker'], ['budgets', 'Budgets'], ['deleted', 'Deleted & cancelled']] : []),
   ];
   const done = (t, nextTab) => { setMsg(t); load(); if (nextTab) setTab(nextTab); window.scrollTo(0, 0); };
   if (checking) {
@@ -63,6 +63,7 @@ export default function Purchases() {
       {tab === 'all' && <AllRequests data={data} onDone={done} onCheck={setChecking} />}
       {tab === 'tracker' && <Tracker />}
       {tab === 'budgets' && <Budgets data={data} onDone={(t) => done(t)} />}
+      {tab === 'deleted' && <Deleted />}
     </div>
   );
 }
@@ -383,6 +384,92 @@ function Budgets({ data, onDone }) {
         setBusy(true); setErr('');
         try { await api('purchase-budgets', { method: 'PUT', body: { budgets: Object.fromEntries(Object.entries(b).map(([k, v]) => [k, num(v)])) } }); onDone('Budgets saved.'); } catch (x) { setErr(x.message); } finally { setBusy(false); }
       }}>Save budgets</button></div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- deleted and cancelled (managers, finance, owner)
+const photoUrl = (p) => import.meta.env.BASE_URL + 'api/purchases/photo/' + p;
+const when = (iso) => (iso ? `${longDate(iso.slice(0, 10))} ${new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : '–');
+
+function Deleted() {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState('');
+  const [kind, setKind] = useState('records');
+  const [q, setQ] = useState('');
+  const [openId, setOpenId] = useState(null);
+  useEffect(() => { api('purchases/deleted').then(setD).catch((e) => setErr(e.message)); }, []);
+  if (err) return <div className="banner bad"><span>{err}</span></div>;
+  if (!d) return <p className="muted">Loading…</p>;
+  const match = (t) => !q || t.toLowerCase().includes(q.toLowerCase());
+  const records = d.records.filter((r) => match(`${r.name} ${r.supplier || ''} ${r.invoice_no || ''} ${r.payee || ''} ${r.deleted_by || ''} ${r.created_by || ''} ${r.category || ''}`));
+  const purchases = d.purchases.filter((r) => match(`${r.title} ${r.supplier || ''} ${r.user_name} ${r.closed_by || ''}`));
+  const costs = d.costs.filter((r) => match(`${r.name} ${r.user_name} ${r.decided_name || ''}`));
+  const sum = (l, f) => l.reduce((t, r) => t + (Number(f(r)) || 0), 0);
+  return (
+    <div className="card stack">
+      <div className="card-head"><div><h2>Deleted & cancelled</h2><p>Nothing is ever erased: deleted invoices and records are only hidden from the accounts and reports. Here you can see what was deleted, by whom and when, and the requests that were cancelled or not approved.</p></div></div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="seg" role="group" aria-label="Show">{[['records', `Deleted invoices & records (${d.records.length})`], ['purchases', `Purchase requests (${d.purchases.length})`], ['costs', `Day-to-day costs (${d.costs.length})`]].map(([k, l]) => <button key={k} aria-pressed={kind === k} onClick={() => { setKind(k); setOpenId(null); }}>{l}</button>)}</div>
+        <input className="inv-search" style={{ margin: 0 }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" />
+      </div>
+
+      {kind === 'records' && (!records.length ? <p className="muted">No deleted invoices or records.</p> : <>
+        <p className="muted" style={{ margin: 0 }}>{records.length} deleted · {money2(sum(records, (r) => r.amount + (r.fees || 0)))} in total{records.some((r) => r.lines.length) ? '. Goods of a deleted invoice that were added to the stock stay in the stock: correct it with a count if needed.' : ''}</p>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Deleted</th><th>By</th><th>Record / invoice</th><th>Supplier</th><th>Date</th><th className="r">Amount</th><th>Was</th><th /></tr></thead>
+          <tbody>{records.flatMap((r) => [
+            <tr key={r.id}>
+              <td>{r.deleted_at ? when(r.deleted_at) : <span className="muted">{when(r.updated_at)}</span>}</td>
+              <td>{r.deleted_by || <span className="muted">not recorded</span>}</td>
+              <td>{r.name}{r.invoice_id && <> <span className="pill">invoice{r.invoice_no ? ' #' + r.invoice_no : ''}</span></>}{r.purchase_id && <> <span className="pill">purchase #{r.purchase_id}</span></>}</td>
+              <td>{r.supplier || r.payee || '–'}</td>
+              <td>{r.date ? longDate(r.date) : '–'}</td>
+              <td className="r num">{money2(r.amount + (r.fees || 0))}</td>
+              <td>{r.status === 'paid' ? `Paid${r.account ? ' · ' + r.account : ''}` : r.status === 'scheduled' ? `To pay ${r.due_date ? longDate(r.due_date) : ''}` : 'Unpaid'}</td>
+              <td><button className="btn small ghost" onClick={() => setOpenId(openId === r.id ? null : r.id)}>{openId === r.id ? 'Hide' : 'Details'}</button></td>
+            </tr>,
+            openId === r.id && <tr key={r.id + '-d'}><td colSpan={8}><div className="stack">
+              <div className="form-grid">
+                <Info label="Category" v={r.category || '–'} />
+                <Info label="Entered by" v={`${r.created_by || '–'} · ${when(r.created_at)}`} />
+                {r.invoice_id && <Info label="Invoice total" v={`${money2(r.invoice_total)}${r.tax ? ` (VAT ${money2(r.tax)})` : ''}`} />}
+                {r.paid_date && <Info label="Paid on" v={longDate(r.paid_date)} />}
+              </div>
+              {r.reason && <p style={{ margin: 0 }}><b>Details:</b> {r.reason}</p>}
+              {r.lines.length > 0 && <div className="table-wrap"><table>
+                <thead><tr><th>Item</th><th>On the invoice</th><th className="r">Qty</th><th>Unit</th><th className="r">Unit price</th><th className="r">Total</th></tr></thead>
+                <tbody>{r.lines.map((l, i) => <tr key={i}><td>{l.item}</td><td dir="auto" className="muted">{l.desc_orig}</td><td className="r num">{l.qty}</td><td>{l.unit}</td><td className="r num">{money2(l.unit_price)}</td><td className="r num">{money2(l.total)}</td></tr>)}</tbody>
+              </table></div>}
+              {r.receipt && <a href={photoUrl(r.receipt)} target="_blank" rel="noreferrer"><img src={photoUrl(r.receipt)} alt="Invoice photo" style={{ maxHeight: 220, borderRadius: 6, border: '1px solid var(--line)' }} /></a>}
+            </div></td></tr>,
+          ])}</tbody>
+        </table></div>
+      </>)}
+
+      {kind === 'purchases' && (!purchases.length ? <p className="muted">No cancelled or rejected purchase requests.</p> : (
+        <div className="table-wrap"><table>
+          <thead><tr><th>When</th><th>What</th><th>Requested by</th><th className="r">Amount</th><th>Result</th><th>By</th><th>Reason / note</th></tr></thead>
+          <tbody>{purchases.map((r) => <tr key={r.id}>
+            <td>{when(r.closed_at)}</td><td>#{r.id} {r.title}{r.supplier ? <span className="muted"> · {r.supplier}</span> : ''}</td><td>{r.user_name}</td>
+            <td className="r num">{money2(r.approved_amount ?? r.amount)}</td>
+            <td><span className={'pill ' + (r.status === 'rejected' ? 'bad' : '')}>{r.status === 'rejected' ? 'Not approved' : 'Cancelled'}</span>{r.photos.length > 0 && <> <a href={photoUrl(r.photos[0])} target="_blank" rel="noreferrer">invoice photo</a></>}</td>
+            <td>{r.closed_by || '–'}</td><td>{r.decision_note || r.note || '–'}</td>
+          </tr>)}</tbody>
+        </table></div>
+      ))}
+
+      {kind === 'costs' && (!costs.length ? <p className="muted">No cancelled or rejected day-to-day costs.</p> : (
+        <div className="table-wrap"><table>
+          <thead><tr><th>When</th><th>What</th><th>From</th><th className="r">Amount</th><th>Result</th><th>By</th><th>Reason</th><th>Receipt</th></tr></thead>
+          <tbody>{costs.map((r) => <tr key={r.id}>
+            <td>{when(r.decided_at || r.created_at)}</td><td>{r.name}{r.category ? <span className="muted"> · {r.category}</span> : ''}</td><td>{r.user_name}</td>
+            <td className="r num">{money2(r.amount)}</td><td><span className={'pill ' + (r.status === 'rejected' ? 'bad' : '')}>{r.status === 'rejected' ? 'Not approved' : 'Cancelled'}</span></td>
+            <td>{r.status === 'cancelled' ? r.user_name : r.decided_name || '–'}</td><td>{r.reason || r.note || '–'}</td>
+            <td>{r.receipt ? <a href={photoUrl(r.receipt)} target="_blank" rel="noreferrer">photo</a> : '–'}</td>
+          </tr>)}</tbody>
+        </table></div>
+      ))}
     </div>
   );
 }
