@@ -8,7 +8,6 @@
 //   POST   /api/purchases/photo            invoice photo (anyone signed in) -> { photo }
 //   GET    /api/purchases/photo/r_…        the photo
 //   GET    /api/purchases/tracker?month=   spend tracker (owner, accountant, manager)
-//   GET    /api/purchases/deleted          deleted invoices / records and cancelled or rejected requests (owner, accountant, manager)
 //   GET    /api/purchases/:id              one request with its lines
 //   POST   /api/purchases/:id/approve      { amount, account_id, pay_date, note }   (owner)
 //   POST   /api/purchases/:id/reject       { reason }                               (owner)
@@ -119,11 +118,6 @@ export async function handlePurchases({ head, sub, request, env, me, h }) {
       return new Response(value, { headers: { 'content-type': metadata?.type || 'image/jpeg', 'cache-control': 'private, max-age=86400' } });
     }
     h.fail(405, 'Not allowed.');
-  }
-
-  if (sub === 'deleted' && m === 'GET') {
-    if (!viewer) h.fail(403, 'Not allowed.');
-    return h.json(await deletedAndCancelled(db));
   }
 
   if (sub === 'tracker' && m === 'GET') {
@@ -325,28 +319,6 @@ async function tracker(db, h, month) {
   const toPay = (await db.prepare(`SELECT p.id, p.title, e.amount, e.status, e.due_date, a.name AS account FROM purchase_requests p JOIN expenses e ON e.id = p.expense_id
     LEFT JOIN money_accounts a ON a.id = e.account_id WHERE e.deleted = 0 AND e.status <> 'paid' ORDER BY coalesce(e.due_date, '9999')`).all()).results;
   return { month, today, overPct: OVER_PCT, totals, budgets: await budgetStatus(db, h, month), bySupplier: group((r) => r.supplier), byRequester: group((r) => r.user_name), byCategory: group((r) => r.category), open, pending, toPay };
-}
-
-// ---- deleted and cancelled (nothing is ever removed: deleted records are only hidden; the audit log says who did it)
-
-async function deletedAndCancelled(db) {
-  const records = (await db.prepare(`SELECT e.id, e.name, e.amount, e.fees, e.date, e.status, e.paid_date, e.due_date, e.payee, e.reason, e.receipt, e.created_at, e.updated_at,
-      c.name AS category, a.name AS account, u.name AS created_by,
-      i.id AS invoice_id, i.supplier, i.invoice_no, i.tax, i.total AS invoice_total,
-      (SELECT d.at FROM audit d WHERE d.action = 'expense.delete' AND json_extract(d.detail, '$.id') = e.id ORDER BY d.id DESC LIMIT 1) AS deleted_at,
-      (SELECT du.name FROM audit d LEFT JOIN users du ON du.id = d.user_id WHERE d.action = 'expense.delete' AND json_extract(d.detail, '$.id') = e.id ORDER BY d.id DESC LIMIT 1) AS deleted_by,
-      (SELECT p.id FROM purchase_requests p WHERE p.expense_id = e.id LIMIT 1) AS purchase_id
-    FROM expenses e LEFT JOIN categories c ON c.id = e.category_id LEFT JOIN money_accounts a ON a.id = e.account_id LEFT JOIN users u ON u.id = e.user_id
-    LEFT JOIN invoices i ON i.expense_id = e.id
-    WHERE e.deleted = 1 ORDER BY coalesce(deleted_at, e.updated_at, e.created_at) DESC LIMIT 500`).all()).results;
-  const ids = records.map((r) => r.invoice_id).filter(Boolean);
-  const lines = ids.length ? (await db.prepare(`SELECT invoice_id, item, desc_orig, qty, unit, unit_price, total FROM invoice_lines WHERE invoice_id IN (${ids.map(() => '?').join(',')}) ORDER BY id`).bind(...ids).all()).results : [];
-  const purchases = (await db.prepare(`${SELECT} WHERE p.status IN ('cancelled', 'rejected') ORDER BY p.id DESC LIMIT 300`).all()).results.map(out)
-    .map((r) => { const last = [...r.history].reverse().find((x) => /^(Cancelled|Rejected)/.test(x.what)); return { ...r, closed_at: last?.at || r.decided_at, closed_by: last?.by || r.decided_name }; });
-  const costs = (await db.prepare(`SELECT q.id, q.date, q.name, q.amount, q.note, q.reason, q.status, q.receipt, q.created_at, q.decided_at, u.name AS user_name, d.name AS decided_name, c.name AS category
-    FROM cost_requests q JOIN users u ON u.id = q.user_id LEFT JOIN users d ON d.id = q.decided_by LEFT JOIN categories c ON c.id = q.category_id
-    WHERE q.status IN ('cancelled', 'rejected') ORDER BY q.id DESC LIMIT 300`).all().catch(() => ({ results: [] }))).results;
-  return { records: records.map((r) => ({ ...r, lines: lines.filter((l) => l.invoice_id === r.invoice_id) })), purchases, costs };
 }
 
 // ---- daily reminders (cron)
