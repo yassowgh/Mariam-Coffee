@@ -228,6 +228,13 @@ async function route(request, env, url, ctx) {
   // The management app calls /management/api/…; /api/… keeps working too.
   const path = url.pathname.startsWith(APP + '/api/') ? url.pathname.slice(APP.length) : url.pathname;
   if (path === '/api/data') return handleData(request, env, ctx);
+  // the till tables (open / closed orders, shifts) from the POS uploader v3: checked for deleted orders
+  if (path === '/api/till-audit' && request.method === 'PUT') {
+    if (!env.DATA || !env.DB) return json({ error: 'Storage is not configured on this deployment.' }, 503);
+    if (!(await allowed(request, env))) return json({ error: 'Wrong upload key.' }, 401);
+    const { handleTillUpload } = await import('./tillAudit.js');
+    return handleTillUpload(request, env, ctx);
+  }
   if (path === '/api/costs') return handleCosts(request, env);
   if (path === '/api/menu' && request.method === 'GET') {
     // live till prices + the best sellers shown as badges

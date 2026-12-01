@@ -223,7 +223,7 @@ function PosUploader() {
       } });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([zip], { type: 'application/zip' }));
-      a.download = 'MariamCoffee-POS-uploader.zip';
+      a.download = 'MariamCoffee-POS-uploader-v3.zip';
       document.body.appendChild(a); a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
       setMsg({ ok: true, text: 'Downloaded. Copy the zip to the POS computer, unzip it and double-click install.bat.' });

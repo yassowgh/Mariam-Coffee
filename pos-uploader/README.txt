@@ -2,10 +2,11 @@
 ============================
 
 What it does
-  Every 30 minutes it copies the ASEAL sales tables (Invoices.DB, StockTransDetails.DB,
-  CROldInvoices.DB, CROldDetails.DB, CRInvoices.DB, CRDetails.DB, Items.DB) and uploads
-  them to the Mariam Coffee website, so the sales reports are always up to date.
-  It only uploads when the sales changed. It only reads the ASEAL files, it never changes them.
+  Every 30 minutes it copies the ASEAL sales tables (Invoices.DB, StockTransDetails.DB, Items.DB)
+  and uploads them to the Mariam Coffee website, so the sales reports are always up to date.
+  Version 3 also sends the till order tables (CRInvoices.DB, CRDetails.DB, CROldInvoices.DB,
+  CROldDetails.DB, CRLog.DB), so the website can find deleted or changed orders and email them.
+  It only uploads what changed. It only reads the ASEAL files, it never changes them.
 
 Install (on the POS computer, once)
   1. Unzip this folder somewhere it can stay, e.g. C:\MariamCoffeeUploader

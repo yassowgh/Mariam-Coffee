@@ -136,11 +136,43 @@ export async function readTable(buf, opts = {}) {
       for (const f of wanted) rec[f.name] = decodeField(buf, ro + f.offset, f);
       rows.push(rec);
     }
+    // slack: the unused slots after the last record of a block can still hold records that were deleted
+    if (opts.slack) {
+      const cap = Math.floor((blockSize - 6) / recordSize);
+      for (let r = n; r < cap; r++) {
+        const ro = bo + 6 + r * recordSize;
+        if (ro + recordSize > buf.byteLength) break;
+        let empty = true;
+        for (let i = 0; i < recordSize; i++) if (buf[ro + i]) { empty = false; break; }
+        if (empty) continue;
+        const rec = { _slack: true, _block: bn, _slot: r };
+        try { for (const f of wanted) rec[f.name] = decodeField(buf, ro + f.offset, f); } catch { continue; }
+        rows.push(rec);
+      }
+    }
     bn = next;
     done++;
     if (opts.onProgress && done % yieldEvery === 0) {
       opts.onProgress(Math.min(done, totalBlocks), totalBlocks);
       await new Promise((res) => setTimeout(res, 0));
+    }
+  }
+  // slack: blocks that are not in the chain any more (freed) can hold deleted records too
+  if (opts.slack) {
+    for (let b = 1; b <= totalBlocks; b++) {
+      if (seen.has(b)) continue;
+      const bo = headerSize + (b - 1) * blockSize;
+      const cap = Math.floor((blockSize - 6) / recordSize);
+      for (let r = 0; r < cap; r++) {
+        const ro = bo + 6 + r * recordSize;
+        if (ro + recordSize > buf.byteLength) break;
+        let empty = true;
+        for (let i = 0; i < recordSize; i++) if (buf[ro + i]) { empty = false; break; }
+        if (empty) continue;
+        const rec = { _slack: true, _block: b, _slot: r, _freed: true };
+        try { for (const f of wanted) rec[f.name] = decodeField(buf, ro + f.offset, f); } catch { continue; }
+        rows.push(rec);
+      }
     }
   }
   opts.onProgress?.(totalBlocks, totalBlocks);

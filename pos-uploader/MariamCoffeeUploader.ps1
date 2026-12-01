@@ -6,7 +6,9 @@
 #   upload-now.bat   upload now (and show what happened)
 #   uninstall.bat    stop the automatic upload
 #
-# Only these tables are sent: the sales invoices and their lines, the cash-register history and the item names.
+# Version 3. Two uploads, each only when its files changed:
+#   sales:  the sales invoices and their lines, and the item names            -> /api/data (reports)
+#   till:   open and closed till orders, their lines, and the till sessions   -> /api/till-audit (deleted-order checks)
 # The ASEAL files are only read (opened read-only, shared), never changed.
 
 param([switch]$Install, [switch]$Uninstall, [switch]$Now)
@@ -18,7 +20,9 @@ $configPath = Join-Path $here 'config.json'
 $statePath = Join-Path $here 'state.json'
 $logPath = Join-Path $here 'upload-log.txt'
 $taskName = 'Mariam Coffee - upload sales'
-$tables = @('Invoices', 'StockTransDetails', 'CROldInvoices', 'CROldDetails', 'CRInvoices', 'CRDetails', 'Items')
+$version = '3'
+$tables = @('Invoices', 'StockTransDetails', 'Items')
+$tillTables = @('CRInvoices', 'CRDetails', 'CROldInvoices', 'CROldDetails', 'CRLog')
 
 function Log([string]$m) {
   $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m"
@@ -40,6 +44,47 @@ function Find-DbFolders {
     catch { $hits += Get-ChildItem -Path $r -Filter 'Invoices.DB' -Recurse -File -ErrorAction SilentlyContinue } # older PowerShell
   }
   return $hits | Where-Object { $_.FullName -notmatch '\\(\$Recycle\.Bin|Windows|AppData\\Local\\Temp)\\' -and $_.FullName -notmatch 'mc-upload-' } | Sort-Object LastWriteTime -Descending
+}
+
+function Find-TillFolder {
+  # the till tables are normally next to Invoices.DB; if not, the newest folder with CROldInvoices.DB
+  if ($cfg.dbFolder -and (Test-Path (Join-Path $cfg.dbFolder 'CROldInvoices.DB'))) { return $cfg.dbFolder }
+  $roots = Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object { $_.Root -and (Test-Path $_.Root) } | ForEach-Object { $_.Root }
+  $hits = @()
+  foreach ($r in $roots) {
+    try { $hits += Get-ChildItem -Path $r -Filter 'CROldInvoices.DB' -Recurse -Depth 7 -File -ErrorAction SilentlyContinue }
+    catch { $hits += Get-ChildItem -Path $r -Filter 'CROldInvoices.DB' -Recurse -File -ErrorAction SilentlyContinue }
+  }
+  $h = $hits | Where-Object { $_.FullName -notmatch '\\(\$Recycle\.Bin|Windows|AppData\\Local\\Temp)\\' -and $_.FullName -notmatch 'mc-upload-' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($h) { return $h.DirectoryName }
+  return $null
+}
+
+# Copy the files (read-only, shared: the till may have them open), zip them and send them. Returns the zip size.
+function Send-Tables($folder, $files, $url, $metaObj) {
+  $tmp = Join-Path $env:TEMP ('mc-upload-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  $zip = "$tmp.zip"
+  try {
+    foreach ($f in $files) {
+      $rel = $f.FullName.Substring($folder.TrimEnd('\').Length).TrimStart('\')
+      $dest = Join-Path $tmp $rel
+      New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null
+      $in = [System.IO.File]::Open($f.FullName, 'Open', 'Read', 'ReadWrite')
+      try { $out = [System.IO.File]::Create($dest); try { $in.CopyTo($out) } finally { $out.Close() } } finally { $in.Close() }
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip, 'Optimal', $false)
+    $size = (Get-Item $zip).Length
+    if ($size -gt 24MB) { throw "The tables are $([math]::Round($size / 1MB, 1)) MB zipped; the website accepts up to 24 MB." }
+    $meta = [uri]::EscapeDataString(($metaObj | ConvertTo-Json -Compress))
+    $res = Invoke-WebRequest -Uri ($cfg.site.TrimEnd('/') + $url) -Method Put -InFile $zip -ContentType 'application/zip' `
+      -Headers @{ 'x-upload-token' = $cfg.token; 'x-meta' = $meta } -UseBasicParsing -TimeoutSec 300
+    return @{ size = $size; status = $res.StatusCode }
+  } finally {
+    if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $zip) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
+  }
 }
 
 function Save-Config { $cfg | ConvertTo-Json | Set-Content $configPath -Encoding UTF8 }
@@ -84,6 +129,10 @@ if ($Install) {
       exit 1
     }
     $cfg | Add-Member -NotePropertyName dbFolder -NotePropertyValue $found -Force
+    Write-Host 'Looking for the till order tables (CROldInvoices.DB)...'
+    $till = Find-TillFolder
+    if ($till) { Write-Host "Till tables: $till" } else { Write-Host 'WARNING: the till order tables were not found. Sales will upload, but deleted orders cannot be checked.' }
+    $cfg | Add-Member -NotePropertyName tillFolder -NotePropertyValue $till -Force
     Save-Config
   }
   $minutes = if ($cfg.everyMinutes) { [int]$cfg.everyMinutes } else { 30 }
@@ -96,45 +145,58 @@ if ($Install) {
 }
 
 # ---------- upload ----------
+$state = if (Test-Path $statePath) { Get-Content $statePath -Raw | ConvertFrom-Json } else { $null }
+$newState = @{ sig = $state.sig; tillSig = $state.tillSig; at = $state.at; tillAt = $state.tillAt }
+$failed = $false
+
+# 1) sales tables -> reports
 try {
   if (-not $cfg.dbFolder -or -not (Test-Path $cfg.dbFolder)) { throw 'The ASEAL folder is not set or not found. Run install.bat again.' }
   # only the folder itself: a backup copy in a sub-folder must not be mixed in
   $files = Get-ChildItem -Path $cfg.dbFolder -File -ErrorAction SilentlyContinue |
     Where-Object { $_.Extension -ieq '.DB' -and $tables -contains $_.BaseName }
   if (-not $files) { throw "No sales tables (Invoices.DB ...) found in $($cfg.dbFolder)." }
-
-  # skip when nothing changed since the last upload
   $sig = ($files | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join ';'
-  $state = if (Test-Path $statePath) { Get-Content $statePath -Raw | ConvertFrom-Json } else { $null }
-  if (-not $Now -and $state -and $state.sig -eq $sig) { exit 0 }
-
-  # copy while ASEAL may be open: read-only, sharing allowed
-  $tmp = Join-Path $env:TEMP ('mc-upload-' + [guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Path $tmp | Out-Null
-  foreach ($f in $files) {
-    $rel = $f.FullName.Substring($cfg.dbFolder.TrimEnd('\').Length).TrimStart('\')
-    $dest = Join-Path $tmp $rel
-    New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null
-    $in = [System.IO.File]::Open($f.FullName, 'Open', 'Read', 'ReadWrite')
-    try { $out = [System.IO.File]::Create($dest); try { $in.CopyTo($out) } finally { $out.Close() } } finally { $in.Close() }
+  if ($Now -or -not $state -or $state.sig -ne $sig) {
+    $r = Send-Tables $cfg.dbFolder $files '/api/data' @{ name = "POS automatic upload ($env:COMPUTERNAME)"; version = $version }
+    $newState.sig = $sig; $newState.at = (Get-Date).ToString('s')
+    Log "Uploaded $($files.Count) sales tables ($([math]::Round($r.size / 1KB)) KB). Website answered $($r.status)."
   }
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  $zip = "$tmp.zip"
-  [System.IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip, 'Optimal', $false)
-  $size = (Get-Item $zip).Length
-  if ($size -gt 24MB) { throw "The tables are $([math]::Round($size / 1MB, 1)) MB zipped; the website accepts up to 24 MB." }
-
-  $meta = [uri]::EscapeDataString((@{ name = "POS automatic upload ($env:COMPUTERNAME)" } | ConvertTo-Json -Compress))
-  $res = Invoke-WebRequest -Uri ($cfg.site.TrimEnd('/') + '/api/data') -Method Put -InFile $zip -ContentType 'application/zip' `
-    -Headers @{ 'x-upload-token' = $cfg.token; 'x-meta' = $meta } -UseBasicParsing -TimeoutSec 300
-  Remove-Item $tmp -Recurse -Force; Remove-Item $zip -Force
-  @{ sig = $sig; at = (Get-Date).ToString('s') } | ConvertTo-Json | Set-Content $statePath -Encoding UTF8
-  Log "Uploaded $($files.Count) tables ($([math]::Round($size / 1KB)) KB). Website answered $($res.StatusCode)."
 } catch {
+  $failed = $true
   $msg = $_.Exception.Message
   if ($_.Exception.Response) { try { $msg += ' - ' + (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } catch { } }
-  Log "FAILED: $msg"
-  if ($tmp -and (Test-Path $tmp)) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
-  if ($zip -and (Test-Path $zip)) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
-  if ($Install -or $Now) { exit 1 }
+  Log "FAILED (sales): $msg"
 }
+
+# 2) till tables -> deleted-order checks
+try {
+  if (-not $cfg.tillFolder -or -not (Test-Path (Join-Path $cfg.tillFolder 'CROldInvoices.DB'))) {
+    # look again at most once a day (the search can take minutes)
+    if ($Now -or -not $state.tillSearch -or ((Get-Date) - [datetime]$state.tillSearch).TotalHours -gt 24) {
+      $t = Find-TillFolder
+      $cfg | Add-Member -NotePropertyName tillFolder -NotePropertyValue $t -Force
+      Save-Config
+      $newState.tillSearch = (Get-Date).ToString('s')
+    } else { $newState.tillSearch = $state.tillSearch }
+  }
+  if ($cfg.tillFolder -and (Test-Path $cfg.tillFolder)) {
+    $tfiles = Get-ChildItem -Path $cfg.tillFolder -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Extension -ieq '.DB' -and $tillTables -contains $_.BaseName }
+    $tsig = ($tfiles | Sort-Object FullName | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join ';'
+    if ($tfiles -and ($Now -or -not $state -or $state.tillSig -ne $tsig)) {
+      $names = ($tfiles | ForEach-Object { $_.Name }) -join ','
+      $r = Send-Tables $cfg.tillFolder $tfiles '/api/till-audit' @{ name = "POS automatic upload ($env:COMPUTERNAME)"; version = $version; folder = $cfg.tillFolder; files = $names }
+      $newState.tillSig = $tsig; $newState.tillAt = (Get-Date).ToString('s')
+      Log "Uploaded $($tfiles.Count) till tables ($([math]::Round($r.size / 1KB)) KB). Website answered $($r.status)."
+    }
+  } elseif ($Now) { Log 'Till order tables (CROldInvoices.DB) not found on this computer: deleted orders cannot be checked.' }
+} catch {
+  $failed = $true
+  $msg = $_.Exception.Message
+  if ($_.Exception.Response) { try { $msg += ' - ' + (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } catch { } }
+  Log "FAILED (till): $msg"
+}
+
+$newState | ConvertTo-Json | Set-Content $statePath -Encoding UTF8
+if ($failed -and ($Install -or $Now)) { exit 1 }
