@@ -13,6 +13,21 @@ const KIND = {
 const when = (s) => (s ? `${longDate(s.slice(0, 10))} ${s.slice(11, 16)}` : '');
 const ago = (iso) => { if (!iso) return ''; const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
 
+// the rows on screen (tab, kind and search applied) as a CSV file for Excel
+function exportCsv(list, who) {
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const head = ['Kind', 'When', 'Between (from)', 'Between (to)', 'Receipt no', 'Till order no', 'Table / name', 'Amount TL', 'Amount before TL', 'Payment', 'Items', 'Items before', 'Rung up by', 'Logged in', 'Details', 'Found at', 'History (before monitoring)', 'Emailed'];
+  const rows = list.map((e) => [KIND[e.kind]?.[1] || e.kind, e.order_at || '', e.window_from || '', e.window_to || '', e.receipt_no || '', e.order_uno || '', e.dealer || '',
+    e.amount ?? '', e.before_amount ?? '', e.payment || '', e.items || '', e.before_items || '', e.rung_by != null ? who(e.rung_by) : '', e.shift_users.map(who).join(', '),
+    e.detail || '', e.detected_at, e.baseline ? 'yes' : 'no', e.emailed ? 'yes' : 'no']);
+  const csv = '\ufeff' + [head, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `mariam-till-deleted-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
 export default function TillChecks() {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
@@ -58,6 +73,7 @@ export default function TillChecks() {
           <div className="seg" role="group" aria-label="Show">{[['new', `Since monitoring (${fresh.length})`], ['history', `History (${hist.length})`], ['all', 'All']].map(([k, l]) => <button key={k} aria-pressed={show === k} onClick={() => setShow(k)}>{l}</button>)}</div>
           <select className="cell-input" style={{ maxWidth: 280 }} value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind" autoComplete="off"><option value="all">All kinds ({inTab.length})</option>{Object.entries(KIND).map(([k, [, l]]) => <option key={k} value={k}>{l} ({kindCount(k)})</option>)}</select>
           <input className="inv-search" style={{ margin: 0 }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Item, receipt, table…" />
+          <button className="btn" disabled={!list.length} onClick={() => exportCsv(list, who)}>⬇ Export ({list.length})</button>
         </div>
         {!list.length ? (
           (kind !== 'all' || q) && inTab.length

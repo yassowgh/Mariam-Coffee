@@ -58,13 +58,13 @@ export default function DriveInvoices({ ctx, onChange }) {
           <thead><tr><th>File</th><th>Status</th><th>Supplier</th><th>Date</th><th className="r">Total</th><th>Details</th><th /></tr></thead>
           <tbody>{list.map((f) => (
             <tr key={f.file_id}>
-              <td className="wrap-cell" style={{ maxWidth: 220 }}>{f.link ? <a href={f.link} target="_blank" rel="noreferrer">{f.folder}{f.name}</a> : `${f.folder}${f.name}`}<div className="muted" style={{ fontSize: 12 }}>{when(f.processed_at)}</div></td>
+              <td style={{ minWidth: 160, maxWidth: 240, whiteSpace: 'normal', overflowWrap: 'break-word' }}>{f.link ? <a href={f.link} target="_blank" rel="noreferrer">{f.folder}{f.name}</a> : `${f.folder}${f.name}`}<div className="muted" style={{ fontSize: 12 }}>{when(f.processed_at)}</div></td>
               <td><span className={'pill ' + (STATUS[f.status]?.[0] || '')}>{STATUS[f.status]?.[1] || f.status}</span></td>
               <td>{f.supplier || '–'}</td>
               <td>{f.invoice_date ? longDate(f.invoice_date) : '–'}</td>
               <td className="r num">{f.total != null ? money2(f.total) : '–'}</td>
-              <td style={{ maxWidth: 360, fontSize: 13 }}>{f.detail || ''}{f.stock && <div className="muted">Stock: {f.stock}</div>}</td>
-              <td>{f.status === 'unclear' && <><button className="btn small primary" onClick={() => setChecking(f)}>Check and save</button>{' '}
+              <td style={{ minWidth: 220, maxWidth: 380, fontSize: 13, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{f.detail || ''}{f.stock && <div className="muted">Stock: {f.stock}</div>}</td>
+              <td style={{ whiteSpace: 'nowrap' }}>{f.status === 'unclear' && <><button className="btn small primary" onClick={() => setChecking(f)}>Check and save</button>{' '}
                 <button className="btn small ghost" onClick={async () => { await api(`drive-invoices/${f.file_id}/done`, { method: 'POST', body: { ignore: true } }); load(); }}>Not an invoice</button></>}
                 {f.status === 'saved_unpaid' && <span className="muted" style={{ fontSize: 12.5 }}>Mark it paid in Records</span>}</td>
             </tr>
