@@ -292,21 +292,6 @@ async function route(request, env, url, ctx) {
     if (!value) return new Response('This download link has expired. Ask for a new one.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     return new Response(value, { headers: { 'content-type': metadata?.type || 'application/octet-stream', 'content-disposition': `attachment; filename="${metadata?.name || 'download'}"`, 'cache-control': 'no-store' } });
   }
-  // TEMPORARY (removed after use): run the till check again on the last till upload and show what happens
-  if (path === '/api/tmp-till-rerun' && request.method === 'POST') {
-    if (!(await allowed(request, env))) return json({ error: 'Wrong password.' }, 401);
-    const { value, metadata } = await env.DATA.getWithMetadata('till-audit', { type: 'arrayBuffer' });
-    if (!value) return json({ error: 'no till upload stored' }, 404);
-    const { unzipSync } = await import('fflate');
-    let entries = [];
-    try { entries = Object.entries(unzipSync(new Uint8Array(value))).map(([n, d]) => [n, d.length]); } catch (e) { entries = ['unzip failed: ' + e.message]; }
-    const t0 = Date.now();
-    try {
-      const { runTillAudit } = await import('./tillAudit.js');
-      const r = await runTillAudit(env, value, metadata?.uploadedAt || new Date().toISOString());
-      return json({ metadata, entries, ms: Date.now() - t0, result: r });
-    } catch (e) { return json({ metadata, entries, ms: Date.now() - t0, error: e.message, stack: String(e.stack || '').slice(0, 1500) }, 500); }
-  }
   if (path === '/api/media' || (path.startsWith('/media/') && request.method === 'GET')) return handleMedia(request, env, path);
   if (path === '/api/auth' && request.method === 'POST') {
     return (await allowed(request, env))

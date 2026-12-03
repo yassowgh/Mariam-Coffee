@@ -274,8 +274,16 @@ export async function handleTillUpload(request, env, ctx) {
   const info = { uploadedAt, bytes: body.byteLength, name: String(meta.name || '').slice(0, 120), folder: String(meta.folder || '').slice(0, 200), files: String(meta.files || '').slice(0, 600), version: String(meta.version || '').slice(0, 20) };
   await env.DATA.put('till-audit', body, { metadata: info });
   await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind('tillUpload', JSON.stringify(info)).run();
-  ctx.waitUntil(runTillAudit(env, body, uploadedAt).then((r) => console.log('till audit', JSON.stringify(r))).catch((e) => console.error('till audit', e)));
-  return Response.json({ ok: true, uploadedAt });
+  // checked before answering (a check left running after the answer can be cut off without any trace);
+  // if it fails, the uploader logs the error and sends the tables again on its next run
+  try {
+    const r = await runTillAudit(env, body, uploadedAt);
+    console.log('till audit', JSON.stringify(r));
+    return Response.json({ ok: true, uploadedAt, checked: r });
+  } catch (e) {
+    console.error('till audit', e);
+    return Response.json({ error: `The till tables were received but could not be checked: ${e.message}` }, { status: 500 });
+  }
 }
 
 // ---- GET /api/till-checks (managers, finance, owner) · PUT /api/till-checks/users { names: { "2": "Jawad" } }
