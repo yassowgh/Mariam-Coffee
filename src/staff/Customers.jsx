@@ -19,7 +19,7 @@ export default function Customers({ user }) {
           {[['counter', 'At the counter'], ['list', 'All customers'], ['staff', 'By employee'], ['rules', 'Levels & gifts']].map(([k, l]) => <button key={k} role="tab" className={'btn' + (tab === k ? ' primary' : '')} aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}
         </nav>
       )}
-      {tab === 'counter' && <Counter manager={manager} />}
+      {tab === 'counter' && <Counter manager={manager} owner={!!user?.roles?.includes('owner')} />}
       {tab === 'list' && manager && <AllCustomers />}
       {tab === 'staff' && manager && <StaffReport />}
       {tab === 'rules' && manager && <Rules />}
@@ -27,7 +27,7 @@ export default function Customers({ user }) {
   );
 }
 
-function Counter({ manager }) {
+function Counter({ manager, owner }) {
   const [q, setQ] = useState('');
   const [res, setRes] = useState(null); // { customers, exact, normalized }
   const [cur, setCur] = useState(null);
@@ -97,7 +97,7 @@ function Counter({ manager }) {
 
       {adding && <Register legalName={res?.settings?.legalName} phone={adding.phone} onCancel={() => setAdding(null)} onDone={(r) => { setCur(r.customer); setAdding(null); const e = (r.earned || []).map((g) => g.gift); setMsg({ ok: true, text: `Registered${r.customer.orders ? ' and this order counted' : ''}.${e.length ? ` Gift earned: ${e.join(' + ')}` : ''}`, gift: e.length > 0 }); }} />}
 
-      {cur && <CustomerCard c={cur} manager={manager} busy={busy} legalName={res?.settings?.legalName}
+      {cur && <CustomerCard c={cur} manager={manager} owner={owner} busy={busy} legalName={res?.settings?.legalName}
         onOrder={() => act(`customers/${cur.id}/order`, {}, 'Order counted.')}
         onUndo={() => { if (confirm('Remove the last counted order?')) act(`customers/${cur.id}/undo`, {}, 'Last order removed.'); }}
         onGive={(g) => act(`customer-gifts/${g.id}`, {}, `Gift given: ${g.gift}.`)}
@@ -175,10 +175,19 @@ function Kvkk({ lang, name, checked, locked, onChange }) {
   );
 }
 
-function CustomerCard({ c, manager, busy, legalName, onOrder, onUndo, onGive, onBirthday, onSaved, onDeleted }) {
+function CustomerCard({ c, manager, owner, busy, legalName, onOrder, onUndo, onGive, onBirthday, onSaved, onDeleted }) {
   const [editing, setEditing] = useState(false);
   if (editing) return <Register id={c.id} legalName={legalName} initial={{ phone: c.phone.startsWith('•') ? '' : c.phone, name: c.name, lang: c.lang, offers: c.offers, birth: c.birth, kvkk_at: c.kvkk_at }} onCancel={() => setEditing(false)} onDone={(r) => { setEditing(false); onSaved(r.customer); }} />;
   const pct = c.nextGiftIn != null && c.everyN ? Math.round(((c.everyN - c.nextGiftIn) / c.everyN) * 100) : 0;
+  // the owner removes one order or one gift given by mistake
+  async function removeOrder(o) {
+    if (!confirm(`Remove the order of ${new Date(o.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}? The order count goes down by 1.`)) return;
+    try { const r = await api(`customers/${c.id}/orders/${o.id}`, { method: 'DELETE' }); onSaved(r.customer); } catch (x) { alert(x.message); }
+  }
+  async function removeGift(g) {
+    if (!confirm(`Remove the gift “${g.gift}”${g.given_at ? ' (already given)' : ''}?`)) return;
+    try { const r = await api(`customer-gifts/${g.id}`, { method: 'DELETE' }); onSaved(r.customer); } catch (x) { alert(x.message); }
+  }
   async function del() {
     if (!confirm(`Delete ${c.name || c.phone} and all their orders and gifts?`)) return;
     try { await api(`customers/${c.id}`, { method: 'DELETE' }); onDeleted(); } catch (x) { alert(x.message); }
@@ -197,7 +206,7 @@ function CustomerCard({ c, manager, busy, legalName, onOrder, onUndo, onGive, on
       {c.pending.length > 0 && (
         <div className="cust-gifts">
           <b>🎁 Gifts to give</b>
-          {c.pending.map((g) => <div key={g.id} className="cust-gift"><span>{g.gift} <small className="muted">({g.kind === 'level' ? 'new level' : `order ${g.at_order}`})</small></span><button className="btn small primary" disabled={busy} onClick={() => onGive(g)}>Given ✓</button></div>)}
+          {c.pending.map((g) => <div key={g.id} className="cust-gift"><span>{g.gift} <small className="muted">({g.kind === 'level' ? 'new level' : `order ${g.at_order}`})</small></span><span><button className="btn small primary" disabled={busy} onClick={() => onGive(g)}>Given ✓</button>{owner && <button className="btn small ghost" title="Remove this gift (owner)" onClick={() => removeGift(g)}>✕</button>}</span></div>)}
         </div>
       )}
       {c.nextGiftIn != null && <div className="cust-progress"><div style={{ width: pct + '%' }} /><span>{c.nextGiftIn === 0 ? 'Gift on this order' : `${c.nextGiftIn} more order${c.nextGiftIn === 1 ? '' : 's'} to: ${c.everyGift}`}{c.nextLevel ? ` · ${c.nextLevel.in} to ${c.nextLevel.name}` : ''}</span></div>}
@@ -208,7 +217,9 @@ function CustomerCard({ c, manager, busy, legalName, onOrder, onUndo, onGive, on
         {manager && <button className="btn ghost" onClick={del}>Delete</button>}
       </div>
       {c.history?.length > 0 && <details style={{ marginTop: 10 }}><summary style={{ cursor: 'pointer' }}>Last orders</summary>
-        <ul className="cust-list">{c.history.slice(0, 15).map((o, i) => <li key={i}>{new Date(o.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}{o.by ? ` · ${o.by}` : ''}</li>)}</ul></details>}
+        <ul className="cust-list">{c.history.slice(0, owner ? 50 : 15).map((o, i) => <li key={o.id || i}>{new Date(o.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}{o.by ? ` · ${o.by}` : ''}{owner && o.id && <button className="btn small ghost" style={{ marginLeft: 6 }} title="Remove this order (owner)" onClick={() => removeOrder(o)}>✕</button>}</li>)}</ul></details>}
+      {owner && c.gifts?.some((g) => g.given_at) && <details style={{ marginTop: 6 }}><summary style={{ cursor: 'pointer' }}>Gifts given</summary>
+        <ul className="cust-list">{c.gifts.filter((g) => g.given_at).map((g) => <li key={g.id}>{g.gift} · {new Date(g.given_at).toLocaleDateString('en-GB')}<button className="btn small ghost" style={{ marginLeft: 6 }} title="Remove this gift (owner)" onClick={() => removeGift(g)}>✕</button></li>)}</ul></details>}
     </div>
   );
 }

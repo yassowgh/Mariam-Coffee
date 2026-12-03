@@ -94,7 +94,7 @@ async function view(db, h, cfg, c, me, full) {
   };
   if (full) {
     out.gifts = gifts.map((g) => ({ id: g.id, gift: g.gift, kind: g.kind, at_order: g.at_order, earned_at: g.earned_at, given_at: g.given_at }));
-    out.history = (await db.prepare('SELECT o.at, u.name AS by FROM customer_orders o LEFT JOIN users u ON u.id = o.user_id WHERE o.customer_id = ? ORDER BY o.id DESC LIMIT 50').bind(c.id).all()).results;
+    out.history = (await db.prepare('SELECT o.id, o.at, u.name AS by FROM customer_orders o LEFT JOIN users u ON u.id = o.user_id WHERE o.customer_id = ? ORDER BY o.id DESC LIMIT 50').bind(c.id).all()).results;
   }
   return out;
 }
@@ -188,9 +188,16 @@ export async function handleLoyalty({ head, sub, request, env, me, h }) {
 
   if (head === 'customer-gifts') {
     const gid = Number(sub);
-    if (m !== 'POST' || !gid) h.fail(405, 'Not allowed.');
+    if (!gid || !['POST', 'DELETE'].includes(m)) h.fail(405, 'Not allowed.');
     const g = await db.prepare('SELECT * FROM customer_gifts WHERE id = ?').bind(gid).first();
     if (!g) h.fail(404, 'Gift not found.');
+    if (m === 'DELETE') {
+      // the owner removes a gift given or earned by mistake
+      if (!h.isOwner(me)) h.fail(403, 'Only the owner can remove a gift.');
+      await db.prepare('DELETE FROM customer_gifts WHERE id = ?').bind(gid).run();
+      await h.audit(db, me, 'loyalty.gift-remove', { customer: g.customer_id, gift: g.gift, given_at: g.given_at });
+      return h.json({ ok: true, customer: await view(db, h, cfg, await get(g.customer_id), me, true) });
+    }
     if (g.given_at) h.fail(409, 'This gift was already given.');
     await db.prepare('UPDATE customer_gifts SET given_at = ?, given_by = ? WHERE id = ?').bind(h.nowIso(), me.id, gid).run();
     await h.audit(db, me, 'loyalty.gift', { customer: g.customer_id, gift: g.gift });
@@ -291,6 +298,20 @@ export async function handleLoyalty({ head, sub, request, env, me, h }) {
       return h.json({ ok: true });
     }
     h.fail(405, 'Not allowed.');
+  }
+  // the owner removes one order (any of them) counted by mistake
+  if (action === 'orders' && m === 'DELETE') {
+    if (!h.isOwner(me)) h.fail(403, 'Only the owner can remove an order.');
+    const oid = Number(parts[4]);
+    const o = await db.prepare('SELECT * FROM customer_orders WHERE id = ? AND customer_id = ?').bind(oid, id).first();
+    if (!o) h.fail(404, 'Order not found.');
+    await db.batch([
+      db.prepare('DELETE FROM customer_orders WHERE id = ?').bind(oid),
+      db.prepare('DELETE FROM customer_gifts WHERE customer_id = ? AND at_order = ? AND given_at IS NULL').bind(id, c.orders),
+      db.prepare('UPDATE customers SET orders = MAX(0, orders - 1), last_order_at = (SELECT MAX(at) FROM customer_orders WHERE customer_id = ? AND id <> ?), updated_at = ? WHERE id = ?').bind(id, oid, h.nowIso(), id),
+    ]);
+    await h.audit(db, me, 'loyalty.order-remove', { id, order: oid, at: o.at });
+    return h.json({ ok: true, customer: await view(db, h, cfg, await get(id), me, true) });
   }
   if (m !== 'POST') h.fail(405, 'Not allowed.');
   if (action === 'order') {
