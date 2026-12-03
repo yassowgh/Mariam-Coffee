@@ -20,7 +20,7 @@ $configPath = Join-Path $here 'config.json'
 $statePath = Join-Path $here 'state.json'
 $logPath = Join-Path $here 'upload-log.txt'
 $taskName = 'Mariam Coffee - upload sales'
-$version = '3'
+$version = '4'
 $tables = @('Invoices', 'StockTransDetails', 'Items')
 $tillTables = @('CRInvoices', 'CRDetails', 'CROldInvoices', 'CROldDetails', 'CRLog')
 
@@ -219,6 +219,42 @@ try {
   if ($_.Exception.Response) { try { $msg += ' - ' + (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } catch { } }
   Log "FAILED (till): $msg"
 }
+
+# 3) MAPOS (the second till program on this computer): once a day, report where it is and what database it uses,
+#    so the website can be set up to read it. Only names, sizes and dates are sent, never the contents.
+try {
+  if ($Now -or -not $state.maposScan -or ((Get-Date) - [datetime]$state.maposScan).TotalHours -gt 24) {
+    $newState.maposScan = (Get-Date).ToString('s')
+    $places = @()
+    foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+      Get-ItemProperty $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'mapos' } | ForEach-Object {
+        $places += [pscustomobject]@{ kind = 'installed'; name = $_.DisplayName; version = $_.DisplayVersion; path = $_.InstallLocation }
+      }
+    }
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:APPDATA, $env:LOCALAPPDATA, $env:PUBLIC) + (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | ForEach-Object { $_.Root })
+    $dirs = @()
+    foreach ($r in ($roots | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)) {
+      $dirs += Get-ChildItem -Path $r -Directory -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'mapos' }
+    }
+    $dirs += $places | Where-Object { $_.path -and (Test-Path $_.path) } | ForEach-Object { Get-Item $_.path }
+    $files = @()
+    foreach ($d in ($dirs | Sort-Object FullName -Unique | Select-Object -First 10)) {
+      $files += Get-ChildItem -Path $d.FullName -File -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -match '^\.(db|db3|sqlite|sqlite3|s3db|mdb|accdb|fdb|gdb|mdf|ldf|sdf|bak|json|config|ini|xml|exe|dll)$' } |
+        Sort-Object Length -Descending | Select-Object -First 80 |
+        ForEach-Object { [pscustomobject]@{ path = $_.FullName; bytes = $_.Length; changed = $_.LastWriteTime.ToString('s') } }
+    }
+    $services = Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'mapos|mssql|sqlexpress|firebird|mysql|maria|postgres|mongo' -or $_.DisplayName -match 'mapos' } |
+      ForEach-Object { [pscustomobject]@{ name = $_.Name; display = $_.DisplayName; status = "$($_.Status)" } }
+    $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'mapos|sqlservr|fbserver|firebird|mysqld|postgres' } |
+      ForEach-Object { [pscustomobject]@{ name = $_.ProcessName; path = $(try { $_.Path } catch { '' }) } } | Select-Object -First 20
+    $report = @{ computer = $env:COMPUTERNAME; version = $version; at = (Get-Date).ToString('s'); installed = $places; folders = @($dirs | ForEach-Object { $_.FullName } | Select-Object -Unique -First 20); files = $files; services = $services; processes = $procs }
+    $json = $report | ConvertTo-Json -Depth 5 -Compress
+    Invoke-WebRequest -Uri ($cfg.site.TrimEnd('/') + '/api/uploader/report?kind=mapos') -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) -ContentType 'application/json; charset=utf-8' `
+      -Headers @{ 'x-upload-token' = $cfg.token } -UseBasicParsing -TimeoutSec 120 | Out-Null
+    Log "MAPOS check sent: $(@($dirs).Count) folders, $(@($files).Count) files, $(@($services).Count) database services."
+  } else { $newState.maposScan = $state.maposScan }
+} catch { Log "MAPOS check failed: $($_.Exception.Message)" }
 
 $newState | ConvertTo-Json | Set-Content $statePath -Encoding UTF8
 if ($failed -and ($Install -or $Now)) { exit 1 }

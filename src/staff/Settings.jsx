@@ -327,6 +327,14 @@ function Integrations() {
       <div className="card-head"><div><h2>MAPOS connection</h2>
         <p>Give MAPOS this address and key. Everything MAPOS sends is kept as it arrives, so its format can be checked and connected to the reports, stock and customers. It changes nothing in the sales or costs until then.</p></div></div>
       {msg && <div className="banner bad"><span>{msg}</span></div>}
+      <div className="notice" style={{ margin: '0 0 12px' }}>
+        <b>MAPOS on the café computer:</b>{' '}
+        {!d.discovery ? 'not checked yet. The POS uploader (version 4) checks once a day where MAPOS is installed and what database it uses (names and sizes only).'
+          : <>checked {new Date(d.discovery.receivedAt).toLocaleString('en-GB')} on {d.discovery.computer}. {d.discovery.installed?.length ? `Installed: ${[].concat(d.discovery.installed).map((x) => `${x.name} ${x.version || ''}`).join(', ')}. ` : 'No MAPOS installation in the Windows program list. '}
+            {[].concat(d.discovery.folders || []).length ? `Folders: ${[].concat(d.discovery.folders).join(', ')}. ` : 'No MAPOS folder found. '}
+            {[].concat(d.discovery.services || []).length ? `Database services: ${[].concat(d.discovery.services).map((x) => `${x.display || x.name} (${x.status})`).join(', ')}.` : ''}
+            {[].concat(d.discovery.files || []).length > 0 && <details><summary>{[].concat(d.discovery.files).length} files</summary><pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{[].concat(d.discovery.files).map((f) => `${f.path}  ${Math.round(f.bytes / 1024)} KB  ${f.changed}`).join('\n')}</pre></details>}</>}
+      </div>
       {d.sources.map((s) => (
         <div key={s.source} className="stack" style={{ gap: 8 }}>
           <p className="notice" style={{ margin: 0 }}>Address: <code>{s.url}</code> · key in the header <code>x-api-key</code> (or <code>Authorization: Bearer …</code>).<br />

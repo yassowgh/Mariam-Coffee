@@ -57,7 +57,7 @@ export async function handleIntegrationKeys({ sub, request, env, me, h }) {
       const recent = (await db.prepare('SELECT id, received_at, method, path, content_type, bytes, substr(body, 1, 1500) AS body, kv_key FROM integration_inbox WHERE source = ? ORDER BY id DESC LIMIT 10').bind(s).all()).results;
       out.push({ source: s, hasKey: !!k, createdAt: k?.createdAt || null, count: n.n, last: n.last, recent, url: `https://mariamcoffeeshop.com/api/integrations/${s}` });
     }
-    return h.json({ sources: out });
+    return h.json({ sources: out, discovery: await h.getSetting(db, 'maposDiscovery') });
   }
   h.fail(405, 'Not allowed.');
 }

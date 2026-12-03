@@ -242,6 +242,16 @@ async function route(request, env, url, ctx) {
     const { handleIntegrationInbound } = await import('./integrations.js');
     return handleIntegrationInbound(request, env, source || '', rest.join('/'));
   }
+  // reports from the POS uploader (what it found about MAPOS on the café computer)
+  if (path === '/api/uploader/report' && request.method === 'POST') {
+    if (!env.DB) return json({ error: 'Storage is not configured on this deployment.' }, 503);
+    if (!(await allowed(request, env))) return json({ error: 'Wrong upload key.' }, 401);
+    const text = (await request.text()).slice(0, 200000);
+    let report; try { report = JSON.parse(text); } catch { return json({ error: 'Not JSON.' }, 400); }
+    const kind = new URL(request.url).searchParams.get('kind') === 'mapos' ? 'maposDiscovery' : 'uploaderReport';
+    await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(kind, JSON.stringify({ ...report, receivedAt: new Date().toISOString() })).run();
+    return json({ ok: true });
+  }
   // automatic updates of the POS uploader: the café computer asks for the latest version on each run
   if (path === '/api/uploader/latest' && request.method === 'GET') {
     if (!(await allowed(request, env))) return json({ error: 'Wrong upload key.' }, 401);
