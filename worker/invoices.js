@@ -218,10 +218,12 @@ export async function readInvoiceDoc(env, db, { images = [], text = '', ocr = fa
       if (c) { suggest.category_id = c.id; suggest.category_from = 'AI'; }
     }
     if (inv.paid_from) {
-      const words = inv.paid_from.toLowerCase().split(/[^a-zçğıöşü0-9]+/).filter((w) => w.length >= 4 && !['bank', 'bankası', 'katılım', 'katilim'].includes(w));
+      // the account whose name shares the most words with the payer (bank + person / company); a tie is not guessed
+      const fold = (x) => String(x).toLocaleLowerCase('tr').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i');
+      const words = [...new Set(fold(inv.paid_from).split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !['bank', 'bankasi', 'katilim', 'limited', 'sirketi', 'ticaret', 'sanayi'].includes(w)))];
       const accs = (await db.prepare("SELECT id, name FROM money_accounts WHERE active = 1 AND type = 'bank'").all()).results;
-      const hit = accs.filter((a) => words.some((w) => a.name.toLowerCase().includes(w)));
-      if (hit.length === 1) suggest.account_id = hit[0].id;
+      const scored = accs.map((a) => ({ id: a.id, n: words.filter((w) => fold(a.name).includes(w)).length })).filter((x) => x.n > 0).sort((x, y) => y.n - x.n);
+      if (scored.length && (scored.length === 1 || scored[0].n > scored[1].n)) suggest.account_id = scored[0].id;
     }
     // stock: which inventory item each line goes into (remembered from last time, or matched by name)
     suggest.stock = await suggestStock(db, inv.lines).catch(() => inv.lines.map(() => ({ inv_item: null, factor: null, from: null })));

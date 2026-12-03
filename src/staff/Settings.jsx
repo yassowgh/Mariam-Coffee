@@ -271,44 +271,51 @@ function PosUploader() {
   );
 }
 
-/** Google Drive folder of invoices, read every hour (a Google service account with Viewer access to the folder). */
+/** Google Drive folder of invoices, read every hour: by its public link (no setup), or with a Google service account. */
 function DriveSetup() {
   const [st, setSt] = useState(null);
   const [key, setKey] = useState('');
   const [folder, setFolder] = useState('');
+  const [mode, setMode] = useState('public');
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
-  const load = () => api('drive-invoices/setup').then((r) => { setSt(r); if (r.folderId) setFolder(`https://drive.google.com/drive/folders/${r.folderId}`); }).catch((e) => setMsg({ ok: false, text: e.message }));
+  const load = () => api('drive-invoices/setup').then((r) => { setSt(r); if (r.mode) setMode(r.mode); if (r.folderId) setFolder(`https://drive.google.com/drive/folders/${r.folderId}`); }).catch((e) => setMsg({ ok: false, text: e.message }));
   useEffect(() => { load(); }, []);
   async function save(e) {
     e.preventDefault(); setBusy(true); setMsg(null);
     try {
-      const r = await api('drive-invoices/setup', { method: 'PUT', body: { ...(key ? { key } : {}), folder } });
-      setKey(''); setMsg({ ok: true, text: `Connected. The folder is read every hour; the first run reads what is in it now (6 files an hour). Service account: ${r.client_email}` }); load();
+      const r = await api('drive-invoices/setup', { method: 'PUT', body: { mode, folder, ...(mode === 'account' && key ? { key } : {}) } });
+      setKey('');
+      setMsg({ ok: true, text: `Connected${r.files != null ? `: ${r.files} files found` : ''}. The folder is read every hour (6 files an hour); the first runs go through what is in it now.` });
+      load();
     } catch (x) { setMsg({ ok: false, text: x.message }); } finally { setBusy(false); }
   }
   async function readFile(e) { const f = e.target.files[0]; if (f) setKey(await f.text()); e.target.value = ''; }
+  const keyInfo = () => { try { return JSON.parse(key).client_email || 'not a service-account key'; } catch { return 'not a valid .json key'; } };
   return (
     <div className="card">
       <div className="card-head"><div><h2>Google Drive invoices</h2>
-        <p>Every hour the website reads new invoices (photos or PDFs) in a Google Drive folder: clear ones are saved as paid with their goods added to the stock; unclear ones are emailed to the management. Find them in Accounting → Google Drive.</p></div></div>
-      {st?.client_email && <p className="notice" style={{ margin: '0 0 12px' }}>Connected as <b>{st.client_email}</b>{st.folderId ? <> · folder <code>{st.folderId}</code></> : ''}. The folder must be shared with this email (Viewer).</p>}
-      <details style={{ marginBottom: 12 }} open={!st?.client_email}><summary><b>How to connect (about 10 minutes, once)</b></summary>
-        <ol style={{ margin: '8px 0', paddingLeft: 20, fontSize: 13.5, display: 'grid', gap: 4 }}>
-          <li>Open <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noreferrer">console.cloud.google.com</a> with the Google account that owns the folder and create a project, e.g. “Mariam Coffee”.</li>
-          <li>Turn on the Drive API: <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer">APIs → Google Drive API</a> → <b>Enable</b>.</li>
-          <li><a href="https://console.cloud.google.com/iam-admin/serviceaccounts/create" target="_blank" rel="noreferrer">IAM → Service accounts → Create</a>: name it “mariam-invoices”, no roles needed → Done.</li>
-          <li>Open the new account → <b>Keys</b> → <b>Add key</b> → <b>Create new key</b> → <b>JSON</b>. A .json file downloads.</li>
-          <li>In Google Drive, share the invoices folder with the account’s email (…@….iam.gserviceaccount.com) as <b>Viewer</b>.</li>
-          <li>Below: choose the .json file, paste the folder link, Save.</li>
-        </ol>
-      </details>
+        <p>Every hour the website reads new invoices and payment slips (photos or PDFs) in a Google Drive folder and its sub-folders. Clear ones are saved as paid with their goods added to the stock; a payment slip marks its open cost as paid; costs already recorded are not added again; unclear ones are emailed to the management. Find them in Accounting → Google Drive.</p></div></div>
+      {st?.folderId && <p className="notice" style={{ margin: '0 0 12px' }}>Connected {st.mode === 'public' ? 'by the public link' : <>as <b>{st.client_email}</b></>} · folder <code>{st.folderId}</code>.</p>}
       <form onSubmit={save} className="stack" style={{ gap: 8 }}>
-        <label className="field"><span>Service-account key (.json file){st?.client_email ? ' — leave empty to keep the current one' : ''}</span>
-          <input type="file" accept=".json,application/json" onChange={readFile} />{key && <small className="muted">Key loaded ({(() => { try { return JSON.parse(key).client_email || 'not a service-account key'; } catch { return 'not a valid .json key'; } })()}).</small>}</label>
+        <div className="seg" role="group" aria-label="How">
+          <button type="button" aria-pressed={mode === 'public'} onClick={() => setMode('public')}>Public link (no setup)</button>
+          <button type="button" aria-pressed={mode === 'account'} onClick={() => setMode('account')}>Google service account</button>
+        </div>
+        {mode === 'public'
+          ? <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>In Google Drive: the folder → Share → General access → <b>Anyone with the link</b> (Viewer). Then paste its link below. Anyone who has the link can see the invoices, so share the link only with people you trust.</p>
+          : <details open={!st?.client_email}><summary><b>How to make a service account (about 10 minutes, once)</b></summary>
+            <ol style={{ margin: '8px 0', paddingLeft: 20, fontSize: 13.5, display: 'grid', gap: 4 }}>
+              <li>Open <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noreferrer">console.cloud.google.com</a> and create a project, e.g. “Mariam Coffee”.</li>
+              <li>Turn on <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer">Google Drive API</a> → <b>Enable</b>.</li>
+              <li><a href="https://console.cloud.google.com/iam-admin/serviceaccounts/create" target="_blank" rel="noreferrer">Create a service account</a> (no roles) → Keys → Add key → JSON.</li>
+              <li>Share the folder with the account’s email (…iam.gserviceaccount.com) as <b>Viewer</b>, then choose the .json file below.</li>
+            </ol></details>}
+        {mode === 'account' && <label className="field"><span>Service-account key (.json file){st?.client_email ? ' — leave empty to keep the current one' : ''}</span>
+          <input type="file" accept=".json,application/json" onChange={readFile} />{key && <small className="muted">Key loaded ({keyInfo()}).</small>}</label>}
         <label className="field"><span>Folder link</span><input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" required /></label>
         {msg && <div className={'banner ' + (msg.ok ? 'ok' : 'bad')} role="status"><span>{msg.text}</span></div>}
-        <div><button className="btn primary" disabled={busy || (!key && !st?.client_email)}>{busy ? 'Checking…' : 'Save and check'}</button></div>
+        <div><button className="btn primary" disabled={busy || (mode === 'account' && !key && !st?.client_email)}>{busy ? 'Checking the folder…' : 'Save and check'}</button></div>
       </form>
     </div>
   );

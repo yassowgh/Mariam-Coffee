@@ -1,7 +1,8 @@
 // Invoices from a Google Drive folder, read every hour.
 //
-// The owner creates a Google service account, shares the folder with its email (Viewer) and pastes its JSON key in
-// Settings → Google Drive invoices. Every hour (cron) the website lists the folder (and its sub-folders), and each new
+// Two ways in (Settings → Google Drive invoices):
+//   public link     the folder is shared "anyone with the link"; nothing else to set up (the default)
+//   service account a Google service account with Viewer access (works for a private folder) Every hour (cron) the website lists the folder (and its sub-folders), and each new
 // photo or PDF is read with the invoice reader:
 //   clear      saved as a paid expense (from the account last used for that supplier) with its lines; goods go into stock
 //   unclear    not saved; one email to the management says what is missing; Accounting → Google Drive shows a
@@ -74,6 +75,63 @@ const toDataUrl = (bytes, type) => {
   return `data:${type};base64,${btoa(s)}`;
 };
 
+// ---------------------------------------------------------------- public link (no Google account needed)
+const unesc = (t) => t.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+const MIME_BY_EXT = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif' };
+async function pget(url, asBytes = false) {
+  const res = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (MariamCoffee invoices)' }, redirect: 'follow' });
+  if (!res.ok) throw new Error(res.status === 404 ? 'The folder was not found or is not shared “anyone with the link”.' : `Google Drive answered ${res.status}.`);
+  return asBytes ? { bytes: new Uint8Array(await res.arrayBuffer()), type: res.headers.get('content-type') || '' } : res.text();
+}
+/** Every file in a public folder and its sub-folders (Google's simple folder view). */
+export async function listPublic(folderId, path = '', depth = 0) {
+  const html = await pget(`https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}`);
+  if (depth === 0 && !/flip-entries|flip-contents/.test(html)) throw new Error('This folder is not shared “anyone with the link can view”.');
+  const out = [];
+  for (const chunk of html.split('<div class="flip-entry" id="entry-').slice(1)) {
+    const id = chunk.slice(0, chunk.indexOf('"'));
+    const href = (chunk.match(/<a href="([^"]+)"/) || [])[1] || '';
+    const name = unesc(((chunk.match(/<div class="flip-entry-title">([\s\S]*?)<\/div>/) || [])[1] || '').trim());
+    if (/\/folders\//.test(href)) { if (depth < 4) out.push(...await listPublic(id, `${path}${name}/`, depth + 1)); continue; }
+    const ext = (name.match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
+    out.push({ id, name, mimeType: MIME_BY_EXT[ext] || '', modifiedTime: '', webViewLink: `https://drive.google.com/file/d/${id}/view`, folder: path, public: true });
+  }
+  return out;
+}
+const publicDownload = (id) => pget(`https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`, true);
+const publicPreview = (id) => pget(`https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w1600`, true);
+const sniff = (b) => (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 ? 'application/pdf' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : '');
+
+async function pdfText(env, name, bytes) {
+  if (!env.AI?.toMarkdown) return '';
+  const r = await env.AI.toMarkdown([{ name, blob: new Blob([bytes], { type: 'application/pdf' }) }]).catch(() => null);
+  return (Array.isArray(r) ? r[0]?.data : r?.data) || '';
+}
+
+/** A public file as the reader takes it. */
+async function publicDoc(env, f) {
+  let type = f.mimeType;
+  let bytes = null;
+  if (!type || type === 'application/pdf') { const d = await publicDownload(f.id); bytes = d.bytes; type = sniff(bytes) || type; }
+  if (type === 'application/pdf') {
+    const text = await pdfText(env, f.name, bytes);
+    if (text.replace(/\s/g, '').length >= 60) return { text: text.slice(0, 30000), mime: type };
+    // a scanned PDF: Google's picture of its first page
+    const p = await publicPreview(f.id).catch(() => null);
+    if (p?.bytes?.length > 1000) return { images: [toDataUrl(p.bytes, p.type.includes('png') ? 'image/png' : 'image/jpeg')], mime: type };
+    throw Object.assign(new Error('Scanned PDF that could not be turned into a picture: upload it as a photo.'), { unclear: true });
+  }
+  if (IMAGE.test(type) || !type) {
+    const p = await publicPreview(f.id).catch(() => null); // 1600 px, also turns iPhone HEIC into JPEG/PNG
+    if (p?.bytes?.length > 1000) return { images: [toDataUrl(p.bytes, p.type.includes('png') ? 'image/png' : 'image/jpeg')], mime: type || 'image/jpeg' };
+    if (!bytes) bytes = (await publicDownload(f.id)).bytes;
+    const t = sniff(bytes);
+    if (t.startsWith('image/') && bytes.length < 6 * 1024 * 1024) return { images: [toDataUrl(bytes, t)], mime: t };
+    throw Object.assign(new Error('The photo could not be read (too large or an unknown format): upload it as JPG.'), { unclear: true });
+  }
+  return null;
+}
+
 /** The document as the reader takes it: photos as images (made smaller by Google), PDFs as text. */
 async function docOf(env, token, f) {
   if (IMAGE.test(f.mimeType)) {
@@ -115,12 +173,13 @@ export async function runDriveImport(env, { only = null } = {}) {
   const h = await jobHelpers(env);
   await db.batch(DRIVE_SCHEMA.map((q) => db.prepare(q)));
   const cfg = await h.getSetting(db, 'driveConfig');
-  if (!cfg?.client_email || !cfg?.private_key || !cfg?.folderId) return { skipped: 'Google Drive is not set up' };
+  if (!cfg?.folderId || (cfg.mode !== 'public' && !(cfg.client_email && cfg.private_key))) return { skipped: 'Google Drive is not set up' };
+  const isPublic = cfg.mode === 'public';
   const status = { at: new Date().toISOString(), ok: true };
   const result = { saved: 0, unclear: 0, duplicate: 0, skipped: 0, errors: 0 };
   try {
-    const token = await accessToken(cfg);
-    const files = await listFolder(token, cfg.folderId);
+    const token = isPublic ? null : await accessToken(cfg);
+    const files = isPublic ? await listPublic(cfg.folderId) : await listFolder(token, cfg.folderId);
     status.files = files.length;
     const known = new Map((await db.prepare('SELECT file_id, modified, status, tries FROM drive_files').all()).results.map((r) => [r.file_id, r]));
     // new files, changed files, and errors to try again (3 times)
@@ -135,7 +194,8 @@ export async function runDriveImport(env, { only = null } = {}) {
     for (const f of todo.slice(0, PER_RUN)) {
       const row = { file_id: f.id, name: f.name, mime: f.mimeType, modified: f.modifiedTime, link: f.webViewLink || null, folder: f.folder || '' };
       try {
-        const doc = await docOf(env, token, f);
+        const doc = isPublic ? await publicDoc(env, f) : await docOf(env, token, f);
+        if (doc?.mime && !row.mime) row.mime = doc.mime;
         if (!doc) { await put(db, { ...row, status: 'skipped', detail: 'Not a photo or PDF.' }); result.skipped++; continue; }
         const r = await readInvoiceDoc(env, db, doc);
         const out = await decide(env, db, h, me, r, row);
@@ -172,12 +232,34 @@ async function decide(env, db, h, me, r, row) {
   const inv = r.invoice, sg = r.suggest || {};
   const base = { ...row, supplier: inv.supplier || null, total: inv.total || null, invoice_date: inv.date || null };
   if (r.duplicate) { await put(db, { ...base, status: 'duplicate', detail: `Already saved: ${inv.supplier} ${r.duplicate.invoice_no ? '#' + r.duplicate.invoice_no : ''} on ${r.duplicate.date} (${r.duplicate.total} TL).` }); return 'duplicate'; }
+  // the same cost already in the records (entered by hand, imported, or its invoice/slip read before)?
+  const near = inv.total > 0 && inv.date ? (await db.prepare(`SELECT e.id, e.name, e.amount, e.fees, e.date, e.status, e.payee, e.account_id FROM expenses e
+    WHERE e.deleted = 0 AND abs(e.amount - ?) <= 1 AND abs(julianday(coalesce(e.paid_date, e.date, e.due_date)) - julianday(?)) <= 10 ORDER BY abs(julianday(coalesce(e.paid_date, e.date)) - julianday(?)) LIMIT 5`)
+    .bind(inv.total, inv.date, inv.date).all()).results : [];
+  const sameName = (a, b) => { const w = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9\u0600-\u06ff]+/).filter((t) => t.length >= 4); const A = w(a); return !A.length || w(b).some((t) => A.includes(t)); };
+  if (inv.doc_type === 'payment') {
+    // a bank slip pays a cost: mark the open one paid, or it is already recorded, or it is the record itself
+    const open = near.find((e) => e.status !== 'paid' && sameName(e.payee, inv.supplier));
+    if (open) {
+      const acc = sg.account_id || open.account_id || null;
+      if (!acc) { await put(db, { ...base, status: 'unclear', detail: `Pays record #${open.id} “${open.name}” (${open.amount} TL) but the account it was paid from is not known: which account?` }); return 'unclear'; }
+      await db.prepare("UPDATE expenses SET status = 'paid', paid_date = ?, account_id = ?, updated_at = ? WHERE id = ?").bind(inv.date, acc, new Date().toISOString(), open.id).run();
+      await h.audit(db, me, 'expense.paid', { id: open.id, from: 'Google Drive slip', file: row.name });
+      await put(db, { ...base, status: 'saved', detail: `Payment slip: marked record #${open.id} “${open.name}” as paid.`, expense_id: open.id });
+      return 'saved';
+    }
+    const paid = near.find((e) => e.status === 'paid');
+    if (paid) { await put(db, { ...base, status: 'duplicate', detail: `Already recorded: #${paid.id} “${paid.name}” ${paid.amount} TL on ${paid.date}.` }); return 'duplicate'; }
+  } else if (near.length) {
+    const d = near.find((e) => sameName(e.payee, inv.supplier)) || null;
+    if (d) { await put(db, { ...base, status: 'unclear', detail: `Not saved: record #${d.id} “${d.name}” (${d.amount} TL, ${d.date}) looks like the same cost. Is this invoice a different one?` }); return 'unclear'; }
+  }
   const missing = [];
-  if (inv.doc_type === 'payment') missing.push('it is a bank / payment slip, not an invoice: which invoice does it pay?');
+  if (inv.doc_type === 'payment' && !sg.account_id) missing.push(`payment slip${inv.paid_from ? ` from “${inv.paid_from}”` : ''}: which account was it paid from?`);
   if (!(inv.total > 0)) missing.push('the total could not be read');
   if (!inv.date) missing.push('the date could not be read');
   if (!inv.supplier) missing.push('the supplier could not be read');
-  if (!sg.category_id) missing.push('the category is not known (new supplier)');
+  if (!sg.category_id) missing.push(`the category is not known (${inv.doc_type === 'payment' ? 'what was this payment for?' : 'new supplier'})`);
   if (inv.lines.length) {
     const sum = r2(inv.lines.reduce((t, l) => t + (Number(l.total) || 0), 0));
     const withVat = r2(sum + (Number(inv.tax) || 0));
@@ -200,6 +282,7 @@ async function decide(env, db, h, me, r, row) {
   if (!res.ok) throw new Error(j.error || `Saving failed (${res.status})`);
   const st = j.stock || {};
   const notes = [];
+  if (inv.doc_type === 'payment') notes.push('Saved from a payment slip (the slip is the proof of payment).');
   if (!accountId) notes.push('saved as UNPAID: which account paid it? (first invoice from this supplier)');
   if (st.notLinked?.length) notes.push(`not added to stock (no stock item linked yet): ${st.notLinked.join(', ')}`);
   await put(db, { ...base, status: accountId ? 'saved' : 'saved_unpaid', detail: notes.join('; ') || null, invoice_id: j.invoice_id, expense_id: j.expense_id,
@@ -236,7 +319,7 @@ export async function handleDriveInvoices({ sub, request, env, me, h, ctx }) {
   const parts = new URL(request.url).pathname.replace(/^\/management/, '').split('/').filter(Boolean);
   if (sub === 'setup') {
     h.need(me, 'owner');
-    if (m === 'GET') { const c = await h.getSetting(db, 'driveConfig'); return h.json({ client_email: c?.client_email || null, folderId: c?.folderId || null, project: c?.project_id || null }); }
+    if (m === 'GET') { const c = await h.getSetting(db, 'driveConfig'); return h.json({ mode: c?.mode || (c?.client_email ? 'account' : null), client_email: c?.client_email || null, folderId: c?.folderId || null, project: c?.project_id || null }); }
     if (m === 'PUT') {
       const b = await h.body(request);
       const cur = (await h.getSetting(db, 'driveConfig')) || {};
@@ -252,12 +335,18 @@ export async function handleDriveInvoices({ sub, request, env, me, h, ctx }) {
         if (!id) h.fail(400, 'Paste the folder link (https://drive.google.com/drive/folders/…).');
         next.folderId = id;
       }
-      if (!next.client_email || !next.folderId) h.fail(400, 'Add both the key and the folder.');
+      next.mode = b.mode === 'account' ? 'account' : b.mode === 'public' ? 'public' : (b.key || (cur.mode === 'account' && cur.client_email) ? 'account' : 'public');
+      if (!next.folderId) h.fail(400, 'Paste the folder link.');
+      if (next.mode === 'account' && !next.client_email) h.fail(400, 'Add the service-account key, or use the public link.');
       // check it works before saving
-      try { const t = await accessToken(next); await gget(t, `${API}/files/${next.folderId}?supportsAllDrives=true&fields=id,name`); } catch (e) { h.fail(400, e.message); }
+      let count = null;
+      try {
+        if (next.mode === 'public') count = (await listPublic(next.folderId)).length;
+        else { const t = await accessToken(next); await gget(t, `${API}/files/${next.folderId}?supportsAllDrives=true&fields=id,name`); }
+      } catch (e) { h.fail(400, e.message); }
       await h.setSetting(db, 'driveConfig', next);
       await h.audit(db, me, 'drive.setup', { email: next.client_email, folder: next.folderId });
-      return h.json({ ok: true, client_email: next.client_email, folderId: next.folderId });
+      return h.json({ ok: true, mode: next.mode, client_email: next.client_email || null, folderId: next.folderId, files: count });
     }
     h.fail(405, 'Not allowed.');
   }
@@ -272,9 +361,8 @@ export async function handleDriveInvoices({ sub, request, env, me, h, ctx }) {
     const row = await db.prepare('SELECT * FROM drive_files WHERE file_id = ?').bind(id || '').first();
     if (!row) h.fail(404, 'Not found.');
     const cfg = await h.getSetting(db, 'driveConfig');
-    const token = await accessToken(cfg);
-    const bytes = await gget(token, `${API}/files/${row.file_id}?alt=media&supportsAllDrives=true`, true);
-    return new Response(bytes, { headers: { 'content-type': row.mime || 'application/octet-stream', 'cache-control': 'private, no-store' } });
+    const bytes = cfg?.mode === 'public' ? (await publicDownload(row.file_id)).bytes : await gget(await accessToken(cfg), `${API}/files/${row.file_id}?alt=media&supportsAllDrives=true`, true);
+    return new Response(bytes, { headers: { 'content-type': row.mime || sniff(bytes) || 'application/octet-stream', 'cache-control': 'private, no-store' } });
   }
   if (sub && parts[3] === 'done' && m === 'POST') {
     const b = await h.body(request);
@@ -285,7 +373,7 @@ export async function handleDriveInvoices({ sub, request, env, me, h, ctx }) {
   if (m === 'GET' && !sub) {
     const cfg = await h.getSetting(db, 'driveConfig');
     const files = (await db.prepare('SELECT * FROM drive_files ORDER BY processed_at DESC LIMIT 500').all()).results;
-    return h.json({ setUp: !!cfg?.folderId, client_email: cfg?.client_email || null, folderId: cfg?.folderId || null, status: await h.getSetting(db, 'driveStatus'), files });
+    return h.json({ setUp: !!cfg?.folderId, mode: cfg?.mode || 'account', client_email: cfg?.client_email || null, folderId: cfg?.folderId || null, status: await h.getSetting(db, 'driveStatus'), files });
   }
   h.fail(405, 'Not allowed.');
 }
