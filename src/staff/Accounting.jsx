@@ -5,6 +5,7 @@ import FileImport from './FileImport.jsx';
 import { CostApprovals } from './DayCosts.jsx';
 import { InvoiceScan, ItemCosts } from './Invoices.jsx';
 import DriveInvoices from './DriveInvoices.jsx';
+import Reconcile from './Reconcile.jsx';
 import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money, money2, monthLabel } from '../format.js';
 
@@ -52,6 +53,7 @@ export default function Accounting({ user, go }) {
     ['add', editing?.id ? 'Edit record' : '＋ New record'],
     ['scan', '📷 Scan invoices'],
     ['drive', 'Google Drive'],
+    ['reconcile', 'Reconciliation'],
     ['items', 'Item costs'],
     ['records', `Records${records.length ? ` (${records.length})` : ''}`],
     ['accounts', 'Accounts & categories'],
@@ -73,6 +75,7 @@ export default function Accounting({ user, go }) {
           {view === 'scan' && <InvoiceScan ctx={ctx} onDone={(text) => { base.reload(); setScanMsg(text); }} />}
           {view === 'scan' && scanMsg && <div className="banner ok" role="status"><span>{scanMsg} Find them in Records; their items are in Item costs.</span><button className="btn small ghost" onClick={() => setScanMsg('')}>✕</button></div>}
           {view === 'drive' && <DriveInvoices ctx={ctx} onChange={() => base.reload()} />}
+          {view === 'reconcile' && <Reconcile onChange={() => base.reload()} />}
           {view === 'items' && <ItemCosts />}
           {view === 'accounts' && <AccountsSetup ctx={ctx} />}
           {view === 'import' && <><FileImport ctx={ctx} onDone={() => base.reload()} /><Import ctx={ctx} onDone={() => { base.reload(); setView('records'); }} /></>}

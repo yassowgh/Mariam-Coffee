@@ -9,6 +9,12 @@
 //              "Check and save" button that opens it in the invoice check
 //   duplicate  already saved (same supplier and number, or date and total): skipped
 // A supplier never paid before has no known account: the invoice is saved as unpaid and the email asks which account.
+//
+// PROOF MODE (when the expenses sheet is on, see expenseSheet.js — the default): the sheet is the list of costs, so a
+// document never makes a new cost. It is attached to the cost with the same amount (±1 TL) within 5 days:
+//   an invoice with lines → its lines are saved with that cost (Item costs) and its goods go into the stock
+//   a payment slip / receipt without lines → kept as the proof of payment of that cost
+//   no such cost yet → "no cost yet", looked at again every hour (the sheet may be filled later); see Reconciliation
 
 import { readInvoiceDoc, handleInvoices } from './invoices.js';
 import { sendMany } from './email.js';
@@ -172,11 +178,12 @@ export async function runDriveImport(env, { only = null } = {}) {
   const { jobHelpers } = await import('./staff.js'); // loaded here: staff.js also imports this file
   const h = await jobHelpers(env);
   await db.batch(DRIVE_SCHEMA.map((q) => db.prepare(q)));
+  await db.prepare('ALTER TABLE drive_files ADD COLUMN parsed TEXT').run().catch(() => {});
   const cfg = await h.getSetting(db, 'driveConfig');
   if (!cfg?.folderId || (cfg.mode !== 'public' && !(cfg.client_email && cfg.private_key))) return { skipped: 'Google Drive is not set up' };
   const isPublic = cfg.mode === 'public';
   const status = { at: new Date().toISOString(), ok: true };
-  const result = { saved: 0, unclear: 0, duplicate: 0, skipped: 0, errors: 0 };
+  const result = { saved: 0, unclear: 0, duplicate: 0, skipped: 0, errors: 0, no_cost: 0 };
   try {
     const token = isPublic ? null : await accessToken(cfg);
     const files = isPublic ? await listPublic(cfg.folderId) : await listFolder(token, cfg.folderId);
@@ -191,14 +198,22 @@ export async function runDriveImport(env, { only = null } = {}) {
     status.waiting = Math.max(0, todo.length - PER_RUN);
     const owner = await db.prepare("SELECT * FROM users WHERE active = 1 AND (',' || roles || ',') LIKE '%,owner,%' ORDER BY id LIMIT 1").first();
     const me = { ...(owner || { id: 0, roles: 'owner' }), name: 'Google Drive (automatic)' };
+    const sheet = await h.getSetting(db, 'expenseSheet');
+    const proof = !sheet || sheet.enabled !== false;
+    // documents that had no cost yet: look again (no new reading needed)
+    if (proof) {
+      for (const d of (await db.prepare("SELECT * FROM drive_files WHERE status = 'no_cost' AND parsed IS NOT NULL").all()).results) {
+        try { const out = await attachProof(env, db, h, me, JSON.parse(d.parsed), d); if (out === 'saved') result.saved++; } catch (e) { console.log('drive re-match', d.name, e.message); }
+      }
+    }
     for (const f of todo.slice(0, PER_RUN)) {
       const row = { file_id: f.id, name: f.name, mime: f.mimeType, modified: f.modifiedTime, link: f.webViewLink || null, folder: f.folder || '' };
       try {
         const doc = isPublic ? await publicDoc(env, f) : await docOf(env, token, f);
         if (doc?.mime && !row.mime) row.mime = doc.mime;
         if (!doc) { await put(db, { ...row, status: 'skipped', detail: 'Not a photo or PDF.' }); result.skipped++; continue; }
-        const r = await readInvoiceDoc(env, db, doc);
-        const out = await decide(env, db, h, me, r, row);
+        const r = await readInvoiceDoc(env, db, { ...doc, strict: true });
+        const out = proof ? await attachProof(env, db, h, me, r, row) : await decide(env, db, h, me, r, row);
         result[out]++;
       } catch (e) {
         if (e.unclear) { await put(db, { ...row, status: 'unclear', detail: e.message }); result.unclear++; }
@@ -225,6 +240,75 @@ async function put(db, r) {
     emailed = CASE WHEN drive_files.status = excluded.status THEN drive_files.emailed ELSE 0 END`)
     .bind(r.file_id, r.name, r.mime, r.modified, r.link, r.folder, r.status, r.detail || null, r.supplier || null, r.total ?? null, r.invoice_date || null,
       r.invoice_id ?? null, r.expense_id ?? null, r.stock || null, new Date().toISOString()).run();
+}
+
+/** Proof mode: attach the document to the cost it proves. Returns 'saved' | 'unclear' | 'duplicate' | 'no_cost'. */
+async function attachProof(env, db, h, me, r, row) {
+  const inv = r.invoice, sg = r.suggest || {};
+  const base = { ...row, supplier: inv.supplier || null, total: inv.total || null, invoice_date: inv.date || null };
+  const keep = async () => db.prepare('UPDATE drive_files SET parsed = ? WHERE file_id = ?').bind(JSON.stringify({ invoice: inv, suggest: sg, by: r.by }).slice(0, 60000), row.file_id).run();
+  const missing = [];
+  if (!(inv.total > 0)) missing.push('the total could not be read');
+  if (!inv.date) missing.push('the date could not be read');
+  const lines = inv.lines || [];
+  if (lines.length) {
+    const sum = r2(lines.reduce((t, l) => t + (Number(l.total) || 0), 0)), withVat = r2(sum + (Number(inv.tax) || 0));
+    if (Math.abs(sum - inv.total) > 1 && Math.abs(withVat - inv.total) > 1) missing.push(`the lines add up to ${sum} TL${inv.tax ? ` (+ VAT ${inv.tax})` : ''} but the total is ${inv.total} TL`);
+  }
+  if (missing.length) { await put(db, { ...base, status: 'unclear', detail: `Not read clearly: ${missing.join('; ')}.` }); await keep(); return 'unclear'; }
+  const withLines = inv.doc_type !== 'payment' && lines.length > 0;
+  const cands = (await db.prepare(`SELECT e.id, e.name, e.amount, e.date, e.import_ref,
+      (SELECT COUNT(*) FROM invoices i WHERE i.expense_id = e.id) AS invs,
+      (SELECT COUNT(*) FROM drive_files d WHERE d.expense_id = e.id AND d.status = 'matched' AND d.file_id <> ?) AS slips,
+      abs(julianday(coalesce(e.paid_date, e.date)) - julianday(?)) AS days
+    FROM expenses e WHERE e.deleted = 0 AND (abs(e.amount - ?) <= 1 OR abs(e.amount + coalesce(e.fees, 0) - ?) <= 1)`)
+    .bind(row.file_id, inv.date, inv.total, inv.total).all()).results
+    .filter((e) => e.days <= 5 && (withLines ? !e.invs : !e.slips)).sort((a, b) => a.days - b.days || (b.import_ref?.startsWith('sheet:') ? 1 : 0) - (a.import_ref?.startsWith('sheet:') ? 1 : 0));
+  if (!cands.length) {
+    await put(db, { ...base, status: 'no_cost', detail: `No cost of ${inv.total} TL around ${inv.date} in the expenses sheet yet (looked at again every hour).` }); await keep(); return 'no_cost';
+  }
+  if (cands.length > 1 && cands[0].days === cands[1].days) {
+    await put(db, { ...base, status: 'no_cost', detail: `Several costs of ${inv.total} TL around ${inv.date}: ${cands.slice(0, 4).map((e) => `#${e.id} “${e.name}”`).join(', ')}. Choose one in Reconciliation.` }); await keep(); return 'no_cost';
+  }
+  const e = cands[0];
+  if (withLines) {
+    const stockLines = lines.map((l, i) => { const s = sg.stock?.[i]; return { ...l, stock: s?.from === 'skip' ? { skip: true } : s?.inv_item && s.factor > 0 ? { inv_item: s.inv_item, factor: s.factor } : undefined }; });
+    const res = await handleInvoices({ head: 'invoices', sub: undefined, request: { method: 'POST', b: { invoice: { ...inv, lines: stockLines }, attach_expense_id: e.id, raw: { by: `Google Drive: ${r.by}`, drive: row.file_id, file: row.name } }, url: 'https://mariamcoffeeshop.com/management/api/invoices' }, env, me, h });
+    const j = await res.json();
+    if (res.status === 409) { await put(db, { ...base, status: 'duplicate', detail: j.error || 'Already saved.' }); return 'duplicate'; }
+    if (!res.ok) throw new Error(j.error || `Saving failed (${res.status})`);
+    const st = j.stock || {};
+    await put(db, { ...base, status: 'saved', expense_id: e.id, invoice_id: j.invoice_id, detail: [`Attached to cost #${e.id} “${e.name}” (${e.amount} TL, ${e.date}).`, st.notLinked?.length ? `Not added to stock (no stock item linked yet): ${st.notLinked.join(', ')}` : ''].filter(Boolean).join(' '),
+      stock: st.added?.length ? st.added.map((a) => `${a.name} +${a.qty} ${a.unit}`).join(', ') : null });
+  } else {
+    await put(db, { ...base, status: 'matched', expense_id: e.id, detail: `Proof of payment for cost #${e.id} “${e.name}” (${e.amount} TL, ${e.date}).` });
+  }
+  await keep();
+  return 'saved';
+}
+
+/** Reconciliation: attach a document (already read) to the cost someone chose. */
+export async function attachToCost(env, h, me, fileId, expenseId) {
+  const db = env.DB;
+  const d = await db.prepare('SELECT * FROM drive_files WHERE file_id = ?').bind(fileId).first();
+  if (!d) h.fail(404, 'Document not found.');
+  if (!d.parsed) h.fail(400, 'This document was not read clearly: use “Check and save” in Accounting → Google Drive.');
+  const e = await db.prepare('SELECT id, name, amount, date FROM expenses WHERE id = ? AND deleted = 0').bind(Number(expenseId)).first();
+  if (!e) h.fail(404, 'That cost does not exist.');
+  const p = JSON.parse(d.parsed), inv = p.invoice;
+  const row = { file_id: d.file_id, name: d.name, mime: d.mime, modified: d.modified, link: d.link, folder: d.folder };
+  const base = { ...row, supplier: inv.supplier || null, total: inv.total || null, invoice_date: inv.date || null };
+  if (inv.doc_type !== 'payment' && inv.lines?.length) {
+    const lines = inv.lines.map((l, i) => { const s = p.suggest?.stock?.[i]; return { ...l, stock: s?.inv_item && s.factor > 0 ? { inv_item: s.inv_item, factor: s.factor } : undefined }; });
+    const res = await handleInvoices({ head: 'invoices', sub: undefined, request: { method: 'POST', b: { invoice: { ...inv, lines }, attach_expense_id: e.id, raw: { by: `Google Drive: ${p.by}`, drive: d.file_id, file: d.name, linkedBy: me.name } }, url: 'https://mariamcoffeeshop.com/management/api/invoices' }, env, me, h });
+    const j = await res.json();
+    if (!res.ok) h.fail(res.status, j.error || 'Could not attach it.');
+    await put(db, { ...base, status: 'saved', expense_id: e.id, invoice_id: j.invoice_id, detail: `Attached by ${me.name} to cost #${e.id} “${e.name}”${Math.abs(e.amount - inv.total) > 1 ? ` (the cost is ${e.amount} TL, the document ${inv.total} TL)` : ''}.` });
+  } else {
+    await put(db, { ...base, status: 'matched', expense_id: e.id, detail: `Proof of payment for cost #${e.id} “${e.name}”, chosen by ${me.name}${Math.abs(e.amount - inv.total) > 1 ? ` (the cost is ${e.amount} TL, the document ${inv.total} TL)` : ''}.` });
+  }
+  await db.prepare('UPDATE drive_files SET parsed = ? WHERE file_id = ?').bind(d.parsed, d.file_id).run();
+  return { ok: true };
 }
 
 /** Save a clearly read invoice, or say what is not clear. Returns 'saved' | 'unclear' | 'duplicate'. */
@@ -373,7 +457,8 @@ export async function handleDriveInvoices({ sub, request, env, me, h, ctx }) {
   if (m === 'GET' && !sub) {
     const cfg = await h.getSetting(db, 'driveConfig');
     const files = (await db.prepare('SELECT * FROM drive_files ORDER BY processed_at DESC LIMIT 500').all()).results;
-    return h.json({ setUp: !!cfg?.folderId, mode: cfg?.mode || 'account', client_email: cfg?.client_email || null, folderId: cfg?.folderId || null, status: await h.getSetting(db, 'driveStatus'), files });
+    const sheet = await h.getSetting(db, 'expenseSheet');
+    return h.json({ proof: !sheet || sheet.enabled !== false, setUp: !!cfg?.folderId, mode: cfg?.mode || 'account', client_email: cfg?.client_email || null, folderId: cfg?.folderId || null, status: await h.getSetting(db, 'driveStatus'), files });
   }
   h.fail(405, 'Not allowed.');
 }

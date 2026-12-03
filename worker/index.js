@@ -180,9 +180,18 @@ export default {
   // every morning: email managers what is low or out of stock (see inventory.js)
   async scheduled(event, env, ctx) {
     // every hour: new invoices in the Google Drive folder (see driveInvoices.js)
+    // every hour: the expenses sheet (the costs), then new documents in the Google Drive folder (attached to them)
     if (event.cron === '17 * * * *') {
       const { runDriveImport } = await import('./driveInvoices.js');
-      ctx.waitUntil(runDriveImport(env).then((r) => console.log('drive invoices', JSON.stringify(r))).catch((e) => console.error('drive invoices', e)));
+      const { syncSheet } = await import('./expenseSheet.js');
+      const { jobHelpers } = await import('./staff.js');
+      // done here, not left running in the background (a cron run may take up to 15 minutes)
+      try {
+        const h = await jobHelpers(env);
+        try { console.log('expenses sheet', JSON.stringify(await syncSheet(env, h))); }
+        catch (e) { console.error('expenses sheet', e); await h.setSetting(env.DB, 'expenseSheetStatus', { at: new Date().toISOString(), ok: false, error: e.message }); }
+        console.log('drive invoices', JSON.stringify(await runDriveImport(env)));
+      } catch (e) { console.error('hourly', e); }
       return;
     }
     const { inventoryEmail } = await import('./inventory.js');

@@ -32,7 +32,7 @@ export const FIXED = [
 const RAW = /^(bar materials|breakfast materials|sweets orders|ambalaj|coffee beans|milk & dairy|cups & packaging|syrups & sauces|pastries & food supplies|water)$/i;
 const PURCHASES = /^(bar\/kitchen tools|cleaning materials|cleaning supplies)$/i;
 const ONEOFF_CAT = /^(legal fees|renovation)$/i;
-const ONEOFF_NAME = /new pos machine/i;
+const ONEOFF_NAME = /(new )?pos machine/i;
 const NOT_COST_CAT = /^loan \/ urgent cash need$/i;
 
 /** { group, sub } of an accounting record, or null when it is not a cost (loan repayment). */
@@ -45,7 +45,7 @@ export function groupOf(r) {
   if (/^salar/i.test(cat)) return { group: 'fixed', sub: 'salaries' };
   if (/^utilit/i.test(cat)) {
     const n = name.toLowerCase();
-    const sub = /elektri|electri/.test(n) ? 'electricity' : /\bsu\b|water/.test(n) ? 'water' : /\bgaz\b|\bgas\b|doğalgaz|dogalgaz/.test(n) ? 'gas' : /internet/.test(n) ? 'internet' : 'bills';
+    const sub = /elektri|electri|كهرباء/.test(n) ? 'electricity' : /\bsu\b|water|مياه|ماء/.test(n) ? 'water' : /\bgaz\b|\bgas\b|doğalgaz|dogalgaz|غاز/.test(n) ? 'gas' : /internet|انترنت|إنترنت/.test(n) ? 'internet' : 'bills';
     return { group: 'fixed', sub };
   }
   if (/^recurring/i.test(cat)) return { group: 'fixed', sub: 'services' };

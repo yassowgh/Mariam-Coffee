@@ -12,6 +12,8 @@ const STATUS = {
   skipped: ['', 'Not an invoice file'],
   ignored: ['', 'Not an invoice'],
   error: ['bad', 'Could not read, trying again'],
+  matched: ['ok', 'Proof of a cost'],
+  no_cost: ['', 'No cost in the sheet yet'],
 };
 const when = (iso) => (iso ? `${longDate(new Date(iso).toISOString().slice(0, 10))} ${new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : '');
 
@@ -37,7 +39,7 @@ export default function DriveInvoices({ ctx, onChange }) {
       </div>
     );
   }
-  const todo = d.files.filter((f) => ['unclear', 'saved_unpaid', 'error'].includes(f.status));
+  const todo = d.files.filter((f) => ['unclear', 'saved_unpaid', 'error', 'no_cost'].includes(f.status));
   const list = filter === 'todo' ? todo : filter === 'saved' ? d.files.filter((f) => f.status.startsWith('saved')) : d.files;
   const st = d.status;
   const run = async () => {
@@ -47,7 +49,7 @@ export default function DriveInvoices({ ctx, onChange }) {
   return (
     <div className="card stack">
       <div className="card-head"><div><h2>Google Drive invoices</h2>
-        <p>Every hour the website reads the new invoices in the Drive folder. Clear ones are saved as paid (from the account last used for that supplier) and their goods go into the stock. The ones that are not clear are not saved: the management gets an email, and you can finish them here.</p></div>
+        <p>Every hour the website reads the new invoices and payment slips in the Drive folder and attaches each one to its cost from the expenses sheet (same amount within 5 days): an invoice’s lines go to Item costs and its goods into the stock. Documents with no cost in the sheet yet wait here and in Reconciliation. Unreadable ones are emailed to the management and can be finished here.</p></div>
         <button className="btn" disabled={!!busy} onClick={run}>{busy || '↻ Read the folder now'}</button></div>
       {st && <p className="muted" style={{ margin: 0 }}>Last read {when(st.at)} · {st.files ?? 0} files in the folder{st.waiting ? ` · ${st.waiting} waiting for the next run` : ''}{st.ok === false ? '' : ''}</p>}
       {st?.ok === false && <div className="banner bad"><span>Google Drive: {st.error}</span></div>}
@@ -64,7 +66,8 @@ export default function DriveInvoices({ ctx, onChange }) {
               <td>{f.invoice_date ? longDate(f.invoice_date) : '–'}</td>
               <td className="r num">{f.total != null ? money2(f.total) : '–'}</td>
               <td style={{ minWidth: 220, maxWidth: 380, fontSize: 13, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{f.detail || ''}{f.stock && <div className="muted">Stock: {f.stock}</div>}</td>
-              <td style={{ whiteSpace: 'nowrap' }}>{f.status === 'unclear' && <><button className="btn small primary" onClick={() => setChecking(f)}>Check and save</button>{' '}
+              <td style={{ whiteSpace: 'nowrap' }}>{d.proof && ['unclear', 'no_cost'].includes(f.status) && <span className="muted" style={{ fontSize: 12.5 }}>Attach it to its cost in<br />Accounting → Reconciliation</span>}
+                {!d.proof && f.status === 'unclear' && <><button className="btn small primary" onClick={() => setChecking(f)}>Check and save</button>{' '}
                 <button className="btn small ghost" onClick={async () => { await api(`drive-invoices/${f.file_id}/done`, { method: 'POST', body: { ignore: true } }); load(); }}>Not an invoice</button></>}
                 {f.status === 'saved_unpaid' && <span className="muted" style={{ fontSize: 12.5 }}>Mark it paid in Records</span>}</td>
             </tr>

@@ -108,11 +108,16 @@ export async function handleInvoices({ head, sub, request, env, me, h }) {
     if (!inv.lines.length && inv.doc_type === 'invoice' && !b.allow_no_lines) h.fail(400, 'The invoice has no lines.');
     if (!(inv.total > 0)) h.fail(400, 'The invoice total is missing.');
     if (!inv.date) h.fail(400, 'Choose the invoice date.');
-    const cat = await db.prepare('SELECT id FROM categories WHERE id = ?').bind(Number(b.category_id)).first();
+    // attach: the invoice is the proof of a cost already recorded (e.g. a row of the expenses sheet); no new cost
+    const attach = Number(b.attach_expense_id) > 0
+      ? await db.prepare('SELECT id, category_id FROM expenses WHERE id = ? AND deleted = 0').bind(Number(b.attach_expense_id)).first() : null;
+    if (Number(b.attach_expense_id) > 0 && !attach) h.fail(404, 'That cost does not exist.');
+    if (attach && await db.prepare('SELECT id FROM invoices WHERE expense_id = ?').bind(attach.id).first()) h.fail(409, 'That cost already has an invoice.');
+    const cat = await db.prepare('SELECT id FROM categories WHERE id = ?').bind(attach ? attach.category_id : Number(b.category_id)).first();
     if (!cat) h.fail(400, 'Choose a category for the invoice.');
-    const status = ['paid', 'scheduled', 'unpaid'].includes(b.status) ? b.status : 'unpaid';
+    const status = attach ? 'paid' : ['paid', 'scheduled', 'unpaid'].includes(b.status) ? b.status : 'unpaid';
     let account_id = null, paid_date = null, due_date = null;
-    if (status === 'paid') {
+    if (status === 'paid' && !attach) {
       const acc = await db.prepare('SELECT id FROM money_accounts WHERE id = ?').bind(Number(b.account_id)).first();
       if (!acc) h.fail(400, 'Choose where it was paid from.');
       account_id = acc.id; paid_date = h.isDate(b.paid_date) ? b.paid_date : inv.date;
@@ -135,10 +140,15 @@ export async function handleInvoices({ head, sub, request, env, me, h }) {
     const purchase = Number(b.purchase_id) > 0 ? await purchaseBeforeSave(env, h, me, request, Number(b.purchase_id), inv.total) : null;
     let expenseId = null, invoiceId = null;
     try {
-      const ex = await db.prepare(`INSERT INTO expenses (name, category_id, amount, date, status, paid_date, due_date, account_id, payee, payee_type, reason, receipt, kind, created_at, user_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'company', ?, ?, 'regular', ?, ?)`)
-        .bind(name, cat.id, inv.total, inv.date, status, paid_date, due_date, account_id, inv.supplier || null, reason, receipt, now, me.id).run();
-      expenseId = ex.meta.last_row_id;
+      if (attach) {
+        expenseId = attach.id;
+        if (inv.supplier) await db.prepare("UPDATE expenses SET payee = coalesce(payee, ?), receipt = coalesce(receipt, ?), updated_at = ? WHERE id = ?").bind(inv.supplier, receipt, now, attach.id).run();
+      } else {
+        const ex = await db.prepare(`INSERT INTO expenses (name, category_id, amount, date, status, paid_date, due_date, account_id, payee, payee_type, reason, receipt, kind, created_at, user_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'company', ?, ?, 'regular', ?, ?)`)
+          .bind(name, cat.id, inv.total, inv.date, status, paid_date, due_date, account_id, inv.supplier || null, reason, receipt, now, me.id).run();
+        expenseId = ex.meta.last_row_id;
+      }
       const iv = await db.prepare(`INSERT INTO invoices (expense_id, supplier, invoice_no, date, currency, subtotal, tax, total, lang, raw, created_at, user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .bind(expenseId, inv.supplier, inv.invoice_no, inv.date, inv.currency, inv.subtotal || null, inv.tax || null, inv.total, inv.lang, JSON.stringify(b.raw || null).slice(0, 20000), now, me.id).run();
@@ -152,7 +162,7 @@ export async function handleInvoices({ head, sub, request, env, me, h }) {
       // all or nothing: remove what was written before the error
       if (invoiceId) await db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').bind(invoiceId).run().catch(() => {});
       if (invoiceId) await db.prepare('DELETE FROM invoices WHERE id = ?').bind(invoiceId).run().catch(() => {});
-      if (expenseId) await db.prepare('DELETE FROM expenses WHERE id = ?').bind(expenseId).run().catch(() => {});
+      if (expenseId && !attach) await db.prepare('DELETE FROM expenses WHERE id = ?').bind(expenseId).run().catch(() => {});
       throw e;
     }
     // the invoice's goods go into the inventory (after the invoice is safely saved; a stock error never undoes the invoice)
@@ -187,17 +197,29 @@ export const INVOICE_ROUTES = ['invoices', 'invoice-lines'];
 
 /** Read an invoice (photos as data URLs, or its text) with the AI, and add the suggestions: duplicate, category,
  *  paying account and stock items. Used by the scanner and by the Google Drive import. */
-export async function readInvoiceDoc(env, db, { images = [], text = '', ocr = false }) {
+export async function readInvoiceDoc(env, db, { images = [], text = '', ocr = false, strict = false }) {
     const cats = (await db.prepare('SELECT id, name FROM categories WHERE active = 1').all()).results;
-    const ctxText = `Category list: ${cats.map((c) => c.name).join(' | ')}\n\n`;
+    const accs = (await db.prepare('SELECT name FROM money_accounts WHERE active = 1').all()).results;
+    const ctxText = `Category list: ${cats.map((c) => c.name).join(' | ')}\nOur payment accounts (for paid_from, copy the bank and the sender/holder name from the document): ${accs.map((a) => a.name).join(' | ')}\n\n`;
+    const ask = (accept) => aiChat(env, db, {
+      system: INVOICE_PROMPT,
+      text: ctxText + (text ? `Invoice text${ocr ? ' (from OCR, may contain small reading mistakes; fix obvious ones)' : ''}:\n${text}` : `Read this invoice${images.length > 1 ? ` (${images.length} pages, in order)` : ''}. Answer with the JSON only.`),
+      images: text ? [] : images, maxTokens: 4000, accept,
+    });
+    const basic = (o) => { const j = parseJson(o); return !!j && ((Array.isArray(j.lines) && j.lines.length > 0) || num(j.total) > 0); };
+    // strict: an answer must have a date and a total, and its lines must add up to the total (with or without VAT);
+    // otherwise the next AI in the list reads it again. Only if none manages it, the best plain answer is used.
+    const careful = (o) => {
+      if (!basic(o)) return false;
+      const j = parseJson(o), total = num(j.total), lines = Array.isArray(j.lines) ? j.lines : [];
+      if (!(total > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(String(j.date || ''))) return false;
+      if (!lines.length) return true;
+      const sum = lines.reduce((t, l) => t + (num(l.total ?? l.amount) || num(l.qty ?? l.quantity) * num(l.unit_price ?? l.price) || 0), 0);
+      return Math.abs(sum - total) <= 1 || Math.abs(sum + num(j.tax) - total) <= 1;
+    };
     let r;
     try {
-      r = await aiChat(env, db, {
-        system: INVOICE_PROMPT,
-        text: ctxText + (text ? `Invoice text${ocr ? ' (from OCR, may contain small reading mistakes; fix obvious ones)' : ''}:\n${text}` : `Read this invoice${images.length > 1 ? ` (${images.length} pages, in order)` : ''}. Answer with the JSON only.`),
-        images: text ? [] : images, maxTokens: 4000,
-        accept: (o) => { const j = parseJson(o); return !!j && ((Array.isArray(j.lines) && j.lines.length > 0) || num(j.total) > 0); },
-      });
+      if (strict) { try { r = await ask(careful); } catch { r = await ask(basic); } } else r = await ask(basic);
       r.out = parseJson(r.out);
     } catch (e) {
       throw Object.assign(e, { status: 502 });
