@@ -1,0 +1,291 @@
+// Invoices from a Google Drive folder, read every hour.
+//
+// The owner creates a Google service account, shares the folder with its email (Viewer) and pastes its JSON key in
+// Settings → Google Drive invoices. Every hour (cron) the website lists the folder (and its sub-folders), and each new
+// photo or PDF is read with the invoice reader:
+//   clear      saved as a paid expense (from the account last used for that supplier) with its lines; goods go into stock
+//   unclear    not saved; one email to the management says what is missing; Accounting → Google Drive shows a
+//              "Check and save" button that opens it in the invoice check
+//   duplicate  already saved (same supplier and number, or date and total): skipped
+// A supplier never paid before has no known account: the invoice is saved as unpaid and the email asks which account.
+
+import { readInvoiceDoc, handleInvoices } from './invoices.js';
+import { sendMany } from './email.js';
+
+export const DRIVE_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS drive_files (file_id TEXT PRIMARY KEY, name TEXT, mime TEXT, modified TEXT, link TEXT, folder TEXT,
+    status TEXT NOT NULL, detail TEXT, supplier TEXT, total REAL, invoice_date TEXT, invoice_id INTEGER, expense_id INTEGER,
+    stock TEXT, tries INTEGER NOT NULL DEFAULT 0, processed_at TEXT, emailed INTEGER NOT NULL DEFAULT 0)`,
+];
+export const DRIVE_ROUTES = ['drive-invoices'];
+const PER_RUN = 6; // files read per hourly run (the AI takes 10-30 s each)
+const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+const API = 'https://www.googleapis.com/drive/v3';
+const IMAGE = /^image\/(jpeg|png|webp|heic|heif)$/;
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+// ---------------------------------------------------------------- Google sign-in with the service account
+const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64urlStr = (s) => b64url(new TextEncoder().encode(s));
+
+async function accessToken(cfg) {
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64urlStr(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = b64urlStr(JSON.stringify({ iss: cfg.client_email, scope: SCOPE, aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }));
+  const pem = cfg.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${head}.${claim}`));
+  const res = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${head}.${claim}.${b64url(sig)}` }) });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || !j.access_token) throw new Error(`Google sign-in failed: ${j.error_description || j.error || res.status}`);
+  return j.access_token;
+}
+
+async function gget(token, url, asBytes = false) {
+  const res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) {
+    const t = await res.text().catch(() => '');
+    throw new Error(res.status === 404 ? 'The folder was not found: share it with the service account email (Viewer).' : `Google Drive answered ${res.status}: ${t.slice(0, 200)}`);
+  }
+  return asBytes ? new Uint8Array(await res.arrayBuffer()) : res.json();
+}
+
+/** Every file in the folder and its sub-folders (3 levels). */
+async function listFolder(token, folderId, path = '', depth = 0) {
+  const out = [];
+  let pageToken = '';
+  do {
+    const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
+    const j = await gget(token, `${API}/files?q=${q}&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,thumbnailLink)${pageToken ? '&pageToken=' + pageToken : ''}`);
+    for (const f of j.files || []) {
+      if (f.mimeType === 'application/vnd.google-apps.folder') { if (depth < 3) out.push(...await listFolder(token, f.id, `${path}${f.name}/`, depth + 1)); }
+      else out.push({ ...f, folder: path });
+    }
+    pageToken = j.nextPageToken || '';
+  } while (pageToken);
+  return out;
+}
+
+const toDataUrl = (bytes, type) => {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:${type};base64,${btoa(s)}`;
+};
+
+/** The document as the reader takes it: photos as images (made smaller by Google), PDFs as text. */
+async function docOf(env, token, f) {
+  if (IMAGE.test(f.mimeType)) {
+    // Drive's own preview, 1600 px JPEG: smaller for the AI, and it turns iPhone HEIC photos into JPEG
+    if (f.thumbnailLink) {
+      try {
+        const bytes = await gget(token, f.thumbnailLink.replace(/=s\d+$/, '') + '=s1600', true);
+        if (bytes.length > 1000) return { images: [toDataUrl(bytes, 'image/jpeg')] };
+      } catch { /* fall back to the file itself */ }
+    }
+    if (/heic|heif/.test(f.mimeType)) throw Object.assign(new Error('iPhone HEIC photo that Google could not convert: upload it as JPG.'), { unclear: true });
+    const bytes = await gget(token, `${API}/files/${f.id}?alt=media&supportsAllDrives=true`, true);
+    if (bytes.length > 6 * 1024 * 1024) throw Object.assign(new Error('The photo is larger than 6 MB.'), { unclear: true });
+    return { images: [toDataUrl(bytes, f.mimeType)] };
+  }
+  if (f.mimeType === 'application/pdf') {
+    const bytes = await gget(token, `${API}/files/${f.id}?alt=media&supportsAllDrives=true`, true);
+    let text = '';
+    if (env.AI?.toMarkdown) {
+      const r = await env.AI.toMarkdown([{ name: f.name, blob: new Blob([bytes], { type: 'application/pdf' }) }]).catch(() => null);
+      text = (Array.isArray(r) ? r[0]?.data : r?.data) || '';
+    }
+    if (text.replace(/\s/g, '').length < 60) {
+      // a scanned PDF has no text: use Drive's preview image of the first page
+      if (f.thumbnailLink) {
+        try { return { images: [toDataUrl(await gget(token, f.thumbnailLink.replace(/=s\d+$/, '') + '=s1600', true), 'image/jpeg')] }; } catch { /* below */ }
+      }
+      throw Object.assign(new Error('Scanned PDF with no text that could not be turned into an image: upload it as a photo.'), { unclear: true });
+    }
+    return { text: text.slice(0, 30000) };
+  }
+  return null; // not an invoice file (a sheet, a doc, a video…)
+}
+
+// ---------------------------------------------------------------- one run
+export async function runDriveImport(env, { only = null } = {}) {
+  const db = env.DB;
+  const { jobHelpers } = await import('./staff.js'); // loaded here: staff.js also imports this file
+  const h = await jobHelpers(env);
+  await db.batch(DRIVE_SCHEMA.map((q) => db.prepare(q)));
+  const cfg = await h.getSetting(db, 'driveConfig');
+  if (!cfg?.client_email || !cfg?.private_key || !cfg?.folderId) return { skipped: 'Google Drive is not set up' };
+  const status = { at: new Date().toISOString(), ok: true };
+  const result = { saved: 0, unclear: 0, duplicate: 0, skipped: 0, errors: 0 };
+  try {
+    const token = await accessToken(cfg);
+    const files = await listFolder(token, cfg.folderId);
+    status.files = files.length;
+    const known = new Map((await db.prepare('SELECT file_id, modified, status, tries FROM drive_files').all()).results.map((r) => [r.file_id, r]));
+    // new files, changed files, and errors to try again (3 times)
+    const todo = files.filter((f) => {
+      if (only && f.id !== only) return false;
+      const k = known.get(f.id);
+      return !k || (k.modified !== f.modifiedTime && k.status !== 'saved') || (k.status === 'error' && k.tries < 3);
+    }).sort((a, b) => (a.modifiedTime < b.modifiedTime ? -1 : 1));
+    status.waiting = Math.max(0, todo.length - PER_RUN);
+    const owner = await db.prepare("SELECT * FROM users WHERE active = 1 AND (',' || roles || ',') LIKE '%,owner,%' ORDER BY id LIMIT 1").first();
+    const me = { ...(owner || { id: 0, roles: 'owner' }), name: 'Google Drive (automatic)' };
+    for (const f of todo.slice(0, PER_RUN)) {
+      const row = { file_id: f.id, name: f.name, mime: f.mimeType, modified: f.modifiedTime, link: f.webViewLink || null, folder: f.folder || '' };
+      try {
+        const doc = await docOf(env, token, f);
+        if (!doc) { await put(db, { ...row, status: 'skipped', detail: 'Not a photo or PDF.' }); result.skipped++; continue; }
+        const r = await readInvoiceDoc(env, db, doc);
+        const out = await decide(env, db, h, me, r, row);
+        result[out]++;
+      } catch (e) {
+        if (e.unclear) { await put(db, { ...row, status: 'unclear', detail: e.message }); result.unclear++; }
+        else { await db.prepare('INSERT INTO drive_files (file_id, name, mime, modified, link, folder, status, detail, tries, processed_at) VALUES (?, ?, ?, ?, ?, ?, \'error\', ?, 1, ?) ON CONFLICT(file_id) DO UPDATE SET status = \'error\', detail = excluded.detail, modified = excluded.modified, tries = drive_files.tries + 1, processed_at = excluded.processed_at')
+          .bind(row.file_id, row.name, row.mime, row.modified, row.link, row.folder, String(e.message).slice(0, 300), new Date().toISOString()).run(); result.errors++; }
+      }
+    }
+    // errors that failed 3 times become unclear (the management is told)
+    await db.prepare("UPDATE drive_files SET status = 'unclear', detail = 'Could not be read 3 times: ' || coalesce(detail, '') WHERE status = 'error' AND tries >= 3").run();
+  } catch (e) {
+    status.ok = false; status.error = e.message;
+  }
+  Object.assign(status, result);
+  await h.setSetting(db, 'driveStatus', status);
+  status.mail = await emailUnclear(env, db);
+  return status;
+}
+
+async function put(db, r) {
+  await db.prepare(`INSERT INTO drive_files (file_id, name, mime, modified, link, folder, status, detail, supplier, total, invoice_date, invoice_id, expense_id, stock, tries, processed_at, emailed)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0) ON CONFLICT(file_id) DO UPDATE SET name = excluded.name, mime = excluded.mime, modified = excluded.modified,
+    link = excluded.link, folder = excluded.folder, status = excluded.status, detail = excluded.detail, supplier = excluded.supplier, total = excluded.total,
+    invoice_date = excluded.invoice_date, invoice_id = excluded.invoice_id, expense_id = excluded.expense_id, stock = excluded.stock, processed_at = excluded.processed_at,
+    emailed = CASE WHEN drive_files.status = excluded.status THEN drive_files.emailed ELSE 0 END`)
+    .bind(r.file_id, r.name, r.mime, r.modified, r.link, r.folder, r.status, r.detail || null, r.supplier || null, r.total ?? null, r.invoice_date || null,
+      r.invoice_id ?? null, r.expense_id ?? null, r.stock || null, new Date().toISOString()).run();
+}
+
+/** Save a clearly read invoice, or say what is not clear. Returns 'saved' | 'unclear' | 'duplicate'. */
+async function decide(env, db, h, me, r, row) {
+  const inv = r.invoice, sg = r.suggest || {};
+  const base = { ...row, supplier: inv.supplier || null, total: inv.total || null, invoice_date: inv.date || null };
+  if (r.duplicate) { await put(db, { ...base, status: 'duplicate', detail: `Already saved: ${inv.supplier} ${r.duplicate.invoice_no ? '#' + r.duplicate.invoice_no : ''} on ${r.duplicate.date} (${r.duplicate.total} TL).` }); return 'duplicate'; }
+  const missing = [];
+  if (inv.doc_type === 'payment') missing.push('it is a bank / payment slip, not an invoice: which invoice does it pay?');
+  if (!(inv.total > 0)) missing.push('the total could not be read');
+  if (!inv.date) missing.push('the date could not be read');
+  if (!inv.supplier) missing.push('the supplier could not be read');
+  if (!sg.category_id) missing.push('the category is not known (new supplier)');
+  if (inv.lines.length) {
+    const sum = r2(inv.lines.reduce((t, l) => t + (Number(l.total) || 0), 0));
+    const withVat = r2(sum + (Number(inv.tax) || 0));
+    if (Math.abs(sum - inv.total) > 1 && Math.abs(withVat - inv.total) > 1) missing.push(`the lines add up to ${sum} TL${inv.tax ? ` (+ VAT ${inv.tax})` : ''} but the total is ${inv.total} TL`);
+  }
+  if (missing.length) { await put(db, { ...base, status: 'unclear', detail: `Not saved: ${missing.join('; ')}.` }); return 'unclear'; }
+  // paid from the account last used for this supplier; never paid before → unpaid, and ask
+  const last = await db.prepare("SELECT account_id FROM expenses WHERE deleted = 0 AND status = 'paid' AND account_id IS NOT NULL AND lower(payee) = lower(?) ORDER BY coalesce(paid_date, date) DESC, id DESC LIMIT 1").bind(inv.supplier).first();
+  const accountId = sg.account_id || last?.account_id || null;
+  // stock: lines remembered from earlier invoices, or matched by name with a known unit conversion
+  const lines = inv.lines.map((l, i) => {
+    const s = sg.stock?.[i];
+    return { ...l, stock: s?.from === 'skip' ? { skip: true } : s?.inv_item && s.factor > 0 ? { inv_item: s.inv_item, factor: s.factor } : undefined };
+  });
+  const body = { invoice: { ...inv, lines }, category_id: sg.category_id, status: accountId ? 'paid' : 'unpaid', account_id: accountId, paid_date: inv.date,
+    raw: { by: `Google Drive: ${r.by}`, drive: row.file_id, file: row.name }, allow_no_lines: !inv.lines.length };
+  const res = await handleInvoices({ head: 'invoices', sub: undefined, request: { method: 'POST', b: body, url: 'https://mariamcoffeeshop.com/management/api/invoices' }, env, me, h });
+  const j = await res.json();
+  if (res.status === 409) { await put(db, { ...base, status: 'duplicate', detail: 'Already saved.' }); return 'duplicate'; }
+  if (!res.ok) throw new Error(j.error || `Saving failed (${res.status})`);
+  const st = j.stock || {};
+  const notes = [];
+  if (!accountId) notes.push('saved as UNPAID: which account paid it? (first invoice from this supplier)');
+  if (st.notLinked?.length) notes.push(`not added to stock (no stock item linked yet): ${st.notLinked.join(', ')}`);
+  await put(db, { ...base, status: accountId ? 'saved' : 'saved_unpaid', detail: notes.join('; ') || null, invoice_id: j.invoice_id, expense_id: j.expense_id,
+    stock: st.added?.length ? st.added.map((a) => `${a.name} +${a.qty} ${a.unit}`).join(', ') : null });
+  return 'saved';
+}
+
+/** One email to the management with the invoices that need more information. */
+async function emailUnclear(env, db) {
+  const rows = (await db.prepare("SELECT * FROM drive_files WHERE emailed = 0 AND (status = 'unclear' OR (status = 'saved_unpaid')) ORDER BY processed_at").all()).results;
+  if (!rows.length) return null;
+  const { results } = await db.prepare("SELECT email FROM users WHERE active = 1 AND email IS NOT NULL AND email <> '' AND ((',' || roles || ',') LIKE '%,owner,%' OR (',' || roles || ',') LIKE '%,manager,%' OR (',' || roles || ',') LIKE '%,accountant,%')").all();
+  const to = [...new Set(results.map((x) => x.email.toLowerCase()))];
+  if (!to.length) return { sent: 0, failed: ['no management email addresses'] };
+  const text = `${rows.length} invoice${rows.length === 1 ? '' : 's'} from the Google Drive folder need${rows.length === 1 ? 's' : ''} more information:\n\n`
+    + rows.map((r) => `• ${r.folder || ''}${r.name}${r.supplier ? ` · ${r.supplier}` : ''}${r.total ? ` · ${r.total} TL` : ''}${r.invoice_date ? ` · ${r.invoice_date}` : ''}\n  ${r.detail || ''}${r.link ? `\n  File: ${r.link}` : ''}`).join('\n\n')
+    + '\n\nPlease reply with the missing details, or finish them yourself in Accounting → Google Drive → “Check and save”:\nhttps://mariamcoffeeshop.com/management/staff';
+  const h = { getSetting: async (d, key) => { const r = await d.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first(); return r ? JSON.parse(r.value) : null; } };
+  const mail = await sendMany(env, h, to, `Mariam Coffee: ${rows.length} invoice${rows.length === 1 ? '' : 's'} from Google Drive need${rows.length === 1 ? 's' : ''} more information`, text);
+  if (mail.sent) await db.batch(rows.map((r) => db.prepare('UPDATE drive_files SET emailed = 1 WHERE file_id = ?').bind(r.file_id)));
+  return mail;
+}
+
+// ---------------------------------------------------------------- the page and the set-up
+//   GET  /api/drive-invoices                 status and files (accountant, owner)
+//   GET  /api/drive-invoices/file/:id        the file itself, to check it in the invoice check
+//   POST /api/drive-invoices/run             read now (owner, accountant)
+//   POST /api/drive-invoices/:id/done        { invoice_id } after it was saved by hand; or { ignore: true }
+//   GET/PUT /api/drive-invoices/setup        { key: service-account JSON, folder: link or id } (owner)
+export async function handleDriveInvoices({ sub, request, env, me, h, ctx }) {
+  const db = env.DB;
+  await db.batch(DRIVE_SCHEMA.map((q) => db.prepare(q)));
+  const m = request.method;
+  const parts = new URL(request.url).pathname.replace(/^\/management/, '').split('/').filter(Boolean);
+  if (sub === 'setup') {
+    h.need(me, 'owner');
+    if (m === 'GET') { const c = await h.getSetting(db, 'driveConfig'); return h.json({ client_email: c?.client_email || null, folderId: c?.folderId || null, project: c?.project_id || null }); }
+    if (m === 'PUT') {
+      const b = await h.body(request);
+      const cur = (await h.getSetting(db, 'driveConfig')) || {};
+      const next = { ...cur };
+      if (b.key) {
+        let k;
+        try { k = typeof b.key === 'string' ? JSON.parse(b.key) : b.key; } catch { h.fail(400, 'The key is not valid JSON: paste the whole .json file you downloaded.'); }
+        if (!k.client_email || !k.private_key) h.fail(400, 'This is not a service-account key (it has no client_email / private_key).');
+        Object.assign(next, { client_email: k.client_email, private_key: k.private_key, project_id: k.project_id || null });
+      }
+      if (b.folder) {
+        const id = String(b.folder).match(/folders\/([\w-]{10,})/)?.[1] || String(b.folder).match(/^[\w-]{10,}$/)?.[0];
+        if (!id) h.fail(400, 'Paste the folder link (https://drive.google.com/drive/folders/…).');
+        next.folderId = id;
+      }
+      if (!next.client_email || !next.folderId) h.fail(400, 'Add both the key and the folder.');
+      // check it works before saving
+      try { const t = await accessToken(next); await gget(t, `${API}/files/${next.folderId}?supportsAllDrives=true&fields=id,name`); } catch (e) { h.fail(400, e.message); }
+      await h.setSetting(db, 'driveConfig', next);
+      await h.audit(db, me, 'drive.setup', { email: next.client_email, folder: next.folderId });
+      return h.json({ ok: true, client_email: next.client_email, folderId: next.folderId });
+    }
+    h.fail(405, 'Not allowed.');
+  }
+  h.need(me, 'accountant');
+  if (sub === 'run' && m === 'POST') {
+    const b = await h.body(request).catch(() => ({}));
+    const r = await runDriveImport(env, { only: b?.only || null });
+    return h.json(r);
+  }
+  if (sub === 'file' && m === 'GET') {
+    const id = parts[3];
+    const row = await db.prepare('SELECT * FROM drive_files WHERE file_id = ?').bind(id || '').first();
+    if (!row) h.fail(404, 'Not found.');
+    const cfg = await h.getSetting(db, 'driveConfig');
+    const token = await accessToken(cfg);
+    const bytes = await gget(token, `${API}/files/${row.file_id}?alt=media&supportsAllDrives=true`, true);
+    return new Response(bytes, { headers: { 'content-type': row.mime || 'application/octet-stream', 'cache-control': 'private, no-store' } });
+  }
+  if (sub && parts[3] === 'done' && m === 'POST') {
+    const b = await h.body(request);
+    if (b.ignore) await db.prepare("UPDATE drive_files SET status = 'ignored', detail = ?, processed_at = ? WHERE file_id = ?").bind(`Marked “not an invoice” by ${me.name}.`, h.nowIso(), sub).run();
+    else await db.prepare("UPDATE drive_files SET status = 'saved', detail = ?, invoice_id = ?, processed_at = ? WHERE file_id = ?").bind(`Checked and saved by ${me.name}.`, Number(b.invoice_id) || null, h.nowIso(), sub).run();
+    return h.json({ ok: true });
+  }
+  if (m === 'GET' && !sub) {
+    const cfg = await h.getSetting(db, 'driveConfig');
+    const files = (await db.prepare('SELECT * FROM drive_files ORDER BY processed_at DESC LIMIT 500').all()).results;
+    return h.json({ setUp: !!cfg?.folderId, client_email: cfg?.client_email || null, folderId: cfg?.folderId || null, status: await h.getSetting(db, 'driveStatus'), files });
+  }
+  h.fail(405, 'Not allowed.');
+}

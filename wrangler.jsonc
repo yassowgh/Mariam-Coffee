@@ -31,7 +31,7 @@
   // the POS uploader script, served to the café computer for automatic updates
   "rules": [{ "type": "Text", "globs": ["**/*.ps1"], "fallthrough": true }],
   // 06:07 UTC = 09:07 in Istanbul: the daily "items to order" email
-  "triggers": { "crons": ["7 6 * * *"] },
+  "triggers": { "crons": ["7 6 * * *", "17 * * * *"] },
   "d1_databases": [
     { "binding": "DB", "database_name": "mariam-coffee-staff" }
   ],

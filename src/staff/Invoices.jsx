@@ -62,7 +62,9 @@ const mismatchOf = (inv) => {
 
 /** Accounting: scan one invoice or upload many (photos or PDFs); the AI reads each, you check, then save. */
 // purchase (optional): an approved purchase request whose invoice photos are checked here; payment comes from the approval
-export function InvoiceScan({ ctx, onDone, purchase }) {
+// driveFile (optional): a file from the Google Drive folder that was not clear, opened here to finish by hand;
+// onSaved(item, answer) is called after each invoice is saved
+export function InvoiceScan({ ctx, onDone, purchase, driveFile, onSaved }) {
   const { cats, accounts } = ctx;
   const [queue, setQueue] = useState([]); // [{ id, name, status, pages, text, invoice, meta, error, pay, checked }]
   const [open, setOpen] = useState(null); // id of the invoice being reviewed
@@ -95,6 +97,20 @@ export function InvoiceScan({ ctx, onDone, purchase }) {
       } catch (x) { setErr(x.message); }
     })();
   }, [purchase]);
+
+  // a Google Drive file: load it as one invoice (a PDF or a photo)
+  const startedDrive = useRef(false);
+  useEffect(() => {
+    if (!driveFile || startedDrive.current) return;
+    startedDrive.current = true;
+    (async () => {
+      try {
+        const res = await fetch(import.meta.env.BASE_URL + 'api/drive-invoices/file/' + driveFile.file_id, { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('Could not load the file from Google Drive.');
+        addFiles([new File([await res.blob()], driveFile.name, { type: driveFile.mime || 'application/octet-stream' })], true);
+      } catch (x) { setErr(x.message); }
+    })();
+  }, [driveFile]);
 
   async function pick(e) {
     const files = [...e.target.files]; e.target.value = '';
@@ -195,6 +211,7 @@ export function InvoiceScan({ ctx, onDone, purchase }) {
       upd(it.id, { status: 'saving' });
       try {
         const r = await saveOne(it);
+        onSaved?.(it, r);
         const st = r?.stock || {};
         toStock.push(...(st.added || [])); notLinked.push(...(st.notLinked || []));
         upd(it.id, { status: 'saved', checked: false, error: '', step: st.added?.length ? `Stock: ${st.added.map((a) => `${a.name} +${fmtQ(a.qty)} ${a.unit}`).join(', ')}` : '' });
@@ -220,9 +237,10 @@ export function InvoiceScan({ ctx, onDone, purchase }) {
 
   return (
     <div className="card">
-      {purchase ? <div className="card-head"><div><h2>Check the invoice: {purchase.title}</h2><p>Approved {money2(purchase.approved_amount)}{purchase.invoice_total ? ` · the requester wrote ${money2(purchase.invoice_total)}` : ''}. The AI reads the photo; check the lines, the stock links and the payment, then save. It becomes the accounting record, and its goods go into the inventory.</p></div></div>
+      {driveFile && <div className="card-head"><div><h2>Check the invoice from Google Drive: {driveFile.name}</h2><p>{driveFile.detail || ''} Fill in what is missing, then save.</p></div></div>}
+      {driveFile ? null : purchase ? <div className="card-head"><div><h2>Check the invoice: {purchase.title}</h2><p>Approved {money2(purchase.approved_amount)}{purchase.invoice_total ? ` · the requester wrote ${money2(purchase.invoice_total)}` : ''}. The AI reads the photo; check the lines, the stock links and the payment, then save. It becomes the accounting record, and its goods go into the inventory.</p></div></div>
         : <div className="card-head"><div><h2>📷 Scan invoices</h2><p>Photos or PDFs of supplier invoices or receipts, one or many at once. The AI reads the supplier, date, every line, the amounts and VAT (Turkish, Arabic or English) and writes the items in English. Check, then save.</p></div></div>}
-      {!purchase && <>
+      {!purchase && !driveFile && <>
       <label className="scan-drop">
         <input type="file" accept="image/*,application/pdf" multiple onChange={pick} />
         <span className="scan-ic" aria-hidden="true">📷</span>

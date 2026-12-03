@@ -86,45 +86,10 @@ export async function handleInvoices({ head, sub, request, env, me, h }) {
     const text = typeof b.text === 'string' ? b.text.slice(0, 30000) : '';
     if (!images.length && text.trim().length < 20) h.fail(400, 'Add a photo or PDF of the invoice.');
     if (images.reduce((t, u) => t + u.length, 0) > 9 * 1024 * 1024) h.fail(413, 'The photos are too large. Try fewer pages.');
-    const cats = (await db.prepare('SELECT id, name FROM categories WHERE active = 1').all()).results;
-    const ctxText = `Category list: ${cats.map((c) => c.name).join(' | ')}\n\n`;
-    let r;
-    try {
-      r = await aiChat(env, db, {
-        system: INVOICE_PROMPT,
-        text: ctxText + (text ? `Invoice text${b.ocr ? ' (from OCR, may contain small reading mistakes; fix obvious ones)' : ''}:\n${text}` : `Read this invoice${images.length > 1 ? ` (${images.length} pages, in order)` : ''}. Answer with the JSON only.`),
-        images: text ? [] : images, maxTokens: 4000,
-        accept: (o) => { const j = parseJson(o); return !!j && ((Array.isArray(j.lines) && j.lines.length > 0) || num(j.total) > 0); },
-      });
-      r.out = parseJson(r.out);
-    } catch (e) {
-      return json(h, { error: e.message, tried: e.tried }, 502);
-    }
-    const inv = clean(r.out);
-    // a second invoice with the same supplier + number (or same supplier, date and total) is probably a duplicate
-    const dup = inv.supplier ? await db.prepare(`SELECT i.id, i.date, i.total, i.invoice_no FROM invoices i JOIN expenses e ON e.id = i.expense_id
-      WHERE e.deleted = 0 AND lower(i.supplier) = lower(?) AND ((? <> '' AND i.invoice_no = ?) OR (i.date = ? AND abs(i.total - ?) < 0.01)) LIMIT 1`)
-      .bind(inv.supplier, inv.invoice_no, inv.invoice_no, inv.date, inv.total).first() : null;
-    // suggestions: the category used last time for this supplier (your own choice) wins over the AI's guess
-    const suggest = { category_id: null, category_from: null, status: inv.doc_type === 'payment' ? 'paid' : null, account_id: null };
-    if (inv.supplier) {
-      const prev = await db.prepare(`SELECT category_id FROM expenses WHERE deleted = 0 AND lower(payee) = lower(?) ORDER BY id DESC LIMIT 1`).bind(inv.supplier).first();
-      if (prev?.category_id) { suggest.category_id = prev.category_id; suggest.category_from = 'last time'; }
-    }
-    if (!suggest.category_id && inv.category) {
-      const c = cats.find((x) => x.name.toLowerCase() === inv.category.toLowerCase()) || cats.find((x) => x.name.toLowerCase().includes(inv.category.toLowerCase()) || inv.category.toLowerCase().includes(x.name.toLowerCase()));
-      if (c) { suggest.category_id = c.id; suggest.category_from = 'AI'; }
-    }
-    if (inv.paid_from) {
-      const words = inv.paid_from.toLowerCase().split(/[^a-zçğıöşü0-9]+/).filter((w) => w.length >= 4 && !['bank', 'bankası', 'katılım', 'katilim'].includes(w));
-      const accs = (await db.prepare("SELECT id, name FROM money_accounts WHERE active = 1 AND type = 'bank'").all()).results;
-      const hit = accs.filter((a) => words.some((w) => a.name.toLowerCase().includes(w)));
-      if (hit.length === 1) suggest.account_id = hit[0].id;
-    }
-    await h.audit(db, me, 'invoice.read', { lines: inv.lines.length, by: r.by, type: inv.doc_type });
-    // stock: which inventory item each line goes into (remembered from last time, or matched by name)
-    suggest.stock = await suggestStock(db, inv.lines).catch(() => inv.lines.map(() => ({ inv_item: null, factor: null, from: null })));
-    return json(h, { invoice: inv, by: r.by, duplicate: dup || null, suggest });
+    let out;
+    try { out = await readInvoiceDoc(env, db, { images, text, ocr: !!b.ocr }); } catch (e) { return json(h, { error: e.message, tried: e.tried }, 502); }
+    await h.audit(db, me, 'invoice.read', { lines: out.invoice.lines.length, by: out.by, type: out.invoice.doc_type });
+    return json(h, out);
   }
 
   if (head === 'invoices' && !sub && m === 'GET') {
@@ -220,3 +185,45 @@ export async function handleInvoices({ head, sub, request, env, me, h }) {
 
 export const INVOICE_ROUTES = ['invoices', 'invoice-lines'];
 
+/** Read an invoice (photos as data URLs, or its text) with the AI, and add the suggestions: duplicate, category,
+ *  paying account and stock items. Used by the scanner and by the Google Drive import. */
+export async function readInvoiceDoc(env, db, { images = [], text = '', ocr = false }) {
+    const cats = (await db.prepare('SELECT id, name FROM categories WHERE active = 1').all()).results;
+    const ctxText = `Category list: ${cats.map((c) => c.name).join(' | ')}\n\n`;
+    let r;
+    try {
+      r = await aiChat(env, db, {
+        system: INVOICE_PROMPT,
+        text: ctxText + (text ? `Invoice text${ocr ? ' (from OCR, may contain small reading mistakes; fix obvious ones)' : ''}:\n${text}` : `Read this invoice${images.length > 1 ? ` (${images.length} pages, in order)` : ''}. Answer with the JSON only.`),
+        images: text ? [] : images, maxTokens: 4000,
+        accept: (o) => { const j = parseJson(o); return !!j && ((Array.isArray(j.lines) && j.lines.length > 0) || num(j.total) > 0); },
+      });
+      r.out = parseJson(r.out);
+    } catch (e) {
+      throw Object.assign(e, { status: 502 });
+    }
+    const inv = clean(r.out);
+    // a second invoice with the same supplier + number (or same supplier, date and total) is probably a duplicate
+    const dup = inv.supplier ? await db.prepare(`SELECT i.id, i.date, i.total, i.invoice_no FROM invoices i JOIN expenses e ON e.id = i.expense_id
+      WHERE e.deleted = 0 AND lower(i.supplier) = lower(?) AND ((? <> '' AND i.invoice_no = ?) OR (i.date = ? AND abs(i.total - ?) < 0.01)) LIMIT 1`)
+      .bind(inv.supplier, inv.invoice_no, inv.invoice_no, inv.date, inv.total).first() : null;
+    // suggestions: the category used last time for this supplier (your own choice) wins over the AI's guess
+    const suggest = { category_id: null, category_from: null, status: inv.doc_type === 'payment' ? 'paid' : null, account_id: null };
+    if (inv.supplier) {
+      const prev = await db.prepare(`SELECT category_id FROM expenses WHERE deleted = 0 AND lower(payee) = lower(?) ORDER BY id DESC LIMIT 1`).bind(inv.supplier).first();
+      if (prev?.category_id) { suggest.category_id = prev.category_id; suggest.category_from = 'last time'; }
+    }
+    if (!suggest.category_id && inv.category) {
+      const c = cats.find((x) => x.name.toLowerCase() === inv.category.toLowerCase()) || cats.find((x) => x.name.toLowerCase().includes(inv.category.toLowerCase()) || inv.category.toLowerCase().includes(x.name.toLowerCase()));
+      if (c) { suggest.category_id = c.id; suggest.category_from = 'AI'; }
+    }
+    if (inv.paid_from) {
+      const words = inv.paid_from.toLowerCase().split(/[^a-zçğıöşü0-9]+/).filter((w) => w.length >= 4 && !['bank', 'bankası', 'katılım', 'katilim'].includes(w));
+      const accs = (await db.prepare("SELECT id, name FROM money_accounts WHERE active = 1 AND type = 'bank'").all()).results;
+      const hit = accs.filter((a) => words.some((w) => a.name.toLowerCase().includes(w)));
+      if (hit.length === 1) suggest.account_id = hit[0].id;
+    }
+    // stock: which inventory item each line goes into (remembered from last time, or matched by name)
+    suggest.stock = await suggestStock(db, inv.lines).catch(() => inv.lines.map(() => ({ inv_item: null, factor: null, from: null })));
+    return { invoice: inv, by: r.by, duplicate: dup || null, suggest };
+}

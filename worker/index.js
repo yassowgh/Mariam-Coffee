@@ -179,6 +179,12 @@ const OLD_HOST = 'mariam-coffee-db-reader.yassow.workers.dev';
 export default {
   // every morning: email managers what is low or out of stock (see inventory.js)
   async scheduled(event, env, ctx) {
+    // every hour: new invoices in the Google Drive folder (see driveInvoices.js)
+    if (event.cron === '17 * * * *') {
+      const { runDriveImport } = await import('./driveInvoices.js');
+      ctx.waitUntil(runDriveImport(env).then((r) => console.log('drive invoices', JSON.stringify(r))).catch((e) => console.error('drive invoices', e)));
+      return;
+    }
     const { inventoryEmail } = await import('./inventory.js');
     const { sendMany } = await import('./email.js');
     ctx.waitUntil(inventoryEmail(env, sendMany).then((r) => console.log('inventory email', JSON.stringify(r))).catch((e) => console.error('inventory email', e)));
