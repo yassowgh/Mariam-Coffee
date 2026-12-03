@@ -172,15 +172,21 @@ function roundedBar(x, top, w, h, r, neg) {
   return `M${x},${top + h}v${-(h - r)}q0,${-r} ${r},${-r}h${w - 2 * r}q${r},0 ${r},${r}v${h - r}z`;
 }
 
-/** Weekday x hour heatmap. cells: [{dow, hour, amount, orders}], rows ordered by `dows`, cols by `hours`. */
+/** Weekday x hour heatmap. cells: [{dow, hour, amount, median, orders, medianOrders, top, weeks}], rows by `dows`, cols by `hours`.
+ *  Coloured by the typical day (median) by default; a switch shows the average. */
 export function Heatmap({ cells, dows, dowLabels, hours, fmt, subFmt }) {
   const [hover, setHover] = useState(null);
-  const max = Math.max(1, ...cells.map((c) => c.amount));
+  const [measure, setMeasure] = useState('median');
+  const val = (c) => (measure === 'median' ? c.median ?? c.amount : c.amount);
+  const max = Math.max(1, ...cells.map(val));
   const lookup = useMemo(() => new Map(cells.map((c) => [c.dow * 24 + c.hour, c])), [cells]);
   const steps = 7;
-  const level = (v) => (v <= 0 ? 0 : Math.min(steps, Math.ceil((v / max) * steps)));
+  const level = (c) => { const v = val(c); return v <= 0 ? 0 : Math.min(steps, Math.ceil((v / max) * steps)); };
   return (
     <div className="chart" style={{ overflowX: 'auto' }}>
+      <div className="seg" role="group" aria-label="Colour by" style={{ marginBottom: 8 }}>
+        {[['median', 'Typical day'], ['avg', 'Average']].map(([k, l]) => <button key={k} aria-pressed={measure === k} onClick={() => setMeasure(k)}>{l}</button>)}
+      </div>
       <div style={{ display: 'grid', gridTemplateColumns: `36px repeat(${hours.length}, minmax(18px, 1fr))`, gap: 2, minWidth: 36 + hours.length * 20 }}
         onMouseLeave={() => setHover(null)}>
         <div />
@@ -195,7 +201,8 @@ export function Heatmap({ cells, dows, dowLabels, hours, fmt, subFmt }) {
         <span>More</span>
         {hover && (
           <span style={{ marginLeft: 'auto', color: 'var(--text)' }}>
-            <b>{dowLabels[dows.indexOf(hover.dow)]} {String(hover.hour).padStart(2, '0')}:00</b> · avg {fmt(hover.amount)} · {subFmt(hover.orders)} orders
+            <b>{dowLabels[dows.indexOf(hover.dow)]} {String(hover.hour).padStart(2, '0')}:00</b> · typical {fmt(hover.median ?? hover.amount)} · avg {fmt(hover.amount)} · {subFmt(hover.orders)} orders
+            {hover.weeks > 1 && hover.topShare > 0.5 && <> · <span style={{ color: 'var(--bad-text)' }}>one day was {fmt(hover.top)}</span></>}
           </span>
         )}
       </div>
@@ -207,12 +214,12 @@ function HeatRow({ d, label, hours, lookup, level, setHover, hover }) {
     <>
       <div style={{ fontSize: 11.5, color: 'var(--text-2)', alignSelf: 'center' }}>{label}</div>
       {hours.map((h) => {
-        const c = lookup.get(d * 24 + h) || { dow: d, hour: h, amount: 0, orders: 0 };
+        const c = lookup.get(d * 24 + h) || { dow: d, hour: h, amount: 0, median: 0, orders: 0 };
         const on = hover && hover.dow === d && hover.hour === h;
         return (
           <div key={h} onMouseEnter={() => setHover(c)} onClick={() => setHover(c)}
             title={`${label} ${String(h).padStart(2, '0')}:00`}
-            style={{ height: 22, borderRadius: 3, background: `var(--seq-${level(c.amount)})`, outline: on ? '2px solid var(--text)' : 'none', outlineOffset: -1 }} />
+            style={{ height: 22, borderRadius: 3, background: `var(--seq-${level(c)})`, outline: on ? '2px solid var(--text)' : 'none', outlineOffset: -1 }} />
         );
       })}
     </>

@@ -251,7 +251,7 @@ export default function Dashboard({ ctx }) {
         <div className="card-head">
           <div>
             <h2>When are you busy? Average sales by weekday and hour</h2>
-            <p>Average {basisWord} sales per occurrence of each weekday/hour in the period. Hours after midnight count toward the previous business day.</p>
+            <p>{basisWord[0].toUpperCase() + basisWord.slice(1)} sales on a typical day for each weekday and hour in the period (the middle value, so one big order does not make an hour look busy; switch to Average to compare). Hours after midnight count toward the previous business day.</p>
           </div>
         </div>
         <Heatmap cells={d.heat} dows={dowOrder} dowLabels={dowOrder.map((x) => DOW[x])} hours={hoursRange} fmt={money} subFmt={dec1} />

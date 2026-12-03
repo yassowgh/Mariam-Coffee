@@ -135,24 +135,40 @@ export function hourlyRows(invs, basis) {
   return rows;
 }
 
-// weekday x hour average amount per occurrence of that weekday
+// weekday x hour: average and typical (median) amount per occurrence of that weekday.
+// The median counts every such weekday in the period (0 when nothing was sold in that hour), so one big night
+// does not make an hour look busy.
 export function heatmap(invs, basis) {
   const cells = new Map();
   const dowDays = Array.from({ length: 7 }, () => new Set());
   for (const i of invs) {
     dowDays[i.dow].add(i.date);
     const k = i.dow * 24 + i.hour;
-    const c = cells.get(k) || { amount: 0, orders: 0 };
-    c.amount += invValue(i, basis);
-    if (i.sign > 0) c.orders++;
+    const c = cells.get(k) || { amount: 0, orders: 0, days: new Map() };
+    const v = invValue(i, basis);
+    c.amount += v;
+    const dd = c.days.get(i.date) || { amount: 0, orders: 0 };
+    dd.amount += v;
+    if (i.sign > 0) { c.orders++; dd.orders++; }
+    c.days.set(i.date, dd);
     cells.set(k, c);
   }
+  const median = (vals, n) => {
+    const all = [...vals, ...Array(Math.max(0, n - vals.length)).fill(0)].sort((a, b) => a - b);
+    if (!all.length) return 0;
+    const m = all.length >> 1;
+    return all.length % 2 ? all[m] : (all[m - 1] + all[m]) / 2;
+  };
   const out = [];
   for (let d = 0; d < 7; d++) {
     const n = dowDays[d].size || 1;
     for (let h = 0; h < 24; h++) {
       const c = cells.get(d * 24 + h);
-      out.push({ dow: d, hour: h, amount: c ? c.amount / n : 0, orders: c ? c.orders / n : 0, weeks: dowDays[d].size });
+      const days = c ? [...c.days.values()] : [];
+      const top = days.reduce((t, x) => Math.max(t, x.amount), 0);
+      out.push({ dow: d, hour: h, amount: c ? c.amount / n : 0, orders: c ? c.orders / n : 0, weeks: dowDays[d].size,
+        median: median(days.map((x) => x.amount), dowDays[d].size), medianOrders: median(days.map((x) => x.orders), dowDays[d].size),
+        top, topShare: c && c.amount > 0 ? top / c.amount : 0 });
     }
   }
   return out;
