@@ -243,7 +243,17 @@ function PosUploader() {
         <p className="notice" style={{ margin: '0 0 12px' }}>
           {st.exists ? <>Upload key made {longDate(st.createdAt.slice(0, 10))}. </> : <b>No POS computer set up yet. </b>}
           {last?.uploadedAt && <>Last sales upload: <b>{longDate(toLocal(last.uploadedAt).date)} {toLocal(last.uploadedAt).time}</b>{last.auto ? ' (automatic, from the POS)' : ' (by hand)'}.</>}
+          {st.tillUpload?.uploadedAt && <> Last till upload: <b>{longDate(toLocal(st.tillUpload.uploadedAt).date)} {toLocal(st.tillUpload.uploadedAt).time}</b>.</>}
         </p>
+      )}
+      {st && (
+        <div className="notice" style={{ margin: '0 0 12px', display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>Program on the POS computer: <b>{st.installed ? `version ${st.installed.version}` : 'version 2 or older (no automatic updates)'}</b>{st.installed?.at ? ` · checked ${longDate(toLocal(st.installed.at).date)} ${toLocal(st.installed.at).time}` : ''}. Latest: <b>version {st.latest || '–'}</b>.</span>
+          <label className="check" style={{ display: 'inline-flex', gap: 6 }}>
+            <input type="checkbox" checked={st.autoUpdate} onChange={async (e) => { try { await api('upload-token', { method: 'PATCH', body: { autoUpdate: e.target.checked } }); load(); } catch (x) { setMsg({ ok: false, text: x.message }); } }} />
+            Update it automatically (from version 3 on, nothing to install again)
+          </label>
+        </div>
       )}
       <ol style={{ margin: '0 0 12px', paddingLeft: 20, fontSize: 13.5, display: 'grid', gap: 4 }}>
         <li>Tap <b>Download the POS program</b> (it includes this café’s upload key).</li>

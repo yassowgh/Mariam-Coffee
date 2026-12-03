@@ -144,6 +144,28 @@ if ($Install) {
   if (Test-Path $statePath) { Remove-Item $statePath -Force }
 }
 
+# ---------- automatic update ----------
+# The website holds the latest version of this script. If it is newer, it replaces this file (checked first:
+# it must come from our website, match its checksum and be a valid PowerShell script). It runs from the next upload on.
+try {
+  $hdr = @{ 'x-upload-token' = $cfg.token; 'x-uploader-version' = $version }
+  $info = Invoke-RestMethod -Uri ($cfg.site.TrimEnd('/') + '/api/uploader/latest') -Headers $hdr -TimeoutSec 60
+  if ($info.autoUpdate -and [int]$info.version -gt [int]$version) {
+    $res = Invoke-WebRequest -Uri ($cfg.site.TrimEnd('/') + '/api/uploader/latest?script=1') -Headers $hdr -UseBasicParsing -TimeoutSec 120
+    $text = [System.Text.Encoding]::UTF8.GetString($res.RawContentStream.ToArray())
+    $sha = -join ([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') })
+    $errs = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errs)
+    if ($sha -ne $res.Headers['x-sha256']) { throw 'the download did not match its checksum' }
+    if ($errs -and $errs.Count) { throw "the new version has errors: $($errs[0].Message)" }
+    if ($text -notmatch '# Mariam Coffee - POS uploader') { throw 'the download is not the uploader' }
+    $self = Join-Path $here 'MariamCoffeeUploader.ps1'
+    Copy-Item $self "$self.bak" -Force
+    [System.IO.File]::WriteAllText($self, ($text -replace "`r?`n", "`r`n"), (New-Object System.Text.UTF8Encoding $true))
+    Log "Updated the uploader from version $version to version $($info.version). It is used from the next upload."
+  }
+} catch { Log "Update check failed: $($_.Exception.Message)" }
+
 # ---------- upload ----------
 $state = if (Test-Path $statePath) { Get-Content $statePath -Raw | ConvertFrom-Json } else { $null }
 $newState = @{ sig = $state.sig; tillSig = $state.tillSig; at = $state.at; tillAt = $state.tillAt }

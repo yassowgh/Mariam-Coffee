@@ -555,7 +555,18 @@ export async function handleStaff(request, env, path, passwordOk) {
         if (m === 'GET') {
           const t = await getSetting(env.DB, 'uploadToken');
           const meta = env.DATA ? (await env.DATA.list({ prefix: 'dataset' }).catch(() => null))?.keys.find((k) => k.name === 'dataset')?.metadata : null;
-          return json({ exists: !!t, createdAt: t?.createdAt || null, lastUpload: meta || null });
+          const auto = await getSetting(env.DB, 'uploaderAutoUpdate');
+          const seen = await getSetting(env.DB, 'uploaderSeen');
+          const till = await getSetting(env.DB, 'tillUpload');
+          const { default: script } = await import('../pos-uploader/MariamCoffeeUploader.ps1').catch(() => ({ default: '' }));
+          const latest = (script.match(/\$version = '(\d+)'/) || [])[1] || null;
+          return json({ exists: !!t, createdAt: t?.createdAt || null, lastUpload: meta || null, autoUpdate: auto !== false, installed: seen || null, latest, tillUpload: till || null });
+        }
+        if (m === 'PATCH') {
+          const b = await body(request);
+          await setSetting(env.DB, 'uploaderAutoUpdate', b.autoUpdate !== false);
+          await audit(env.DB, me, 'settings.uploader-auto', b.autoUpdate !== false ? 'on' : 'off');
+          return json({ ok: true, autoUpdate: b.autoUpdate !== false });
         }
         if (m === 'POST') {
           const token = 'mcu_' + newToken().slice(0, 40);

@@ -86,6 +86,7 @@ async function handleData(request, env, ctx) {
       from: String(meta.from || '').slice(0, 10),
       to: String(meta.to || '').slice(0, 10),
       bytes: body.byteLength,
+      version: String(meta.version || '').slice(0, 10) || undefined,
     };
     // never replace newer sales with an older copy of the till database
     const range = await salesRange(body);
@@ -228,6 +229,20 @@ async function route(request, env, url, ctx) {
   // The management app calls /management/api/…; /api/… keeps working too.
   const path = url.pathname.startsWith(APP + '/api/') ? url.pathname.slice(APP.length) : url.pathname;
   if (path === '/api/data') return handleData(request, env, ctx);
+  // automatic updates of the POS uploader: the café computer asks for the latest version on each run
+  if (path === '/api/uploader/latest' && request.method === 'GET') {
+    if (!(await allowed(request, env))) return json({ error: 'Wrong upload key.' }, 401);
+    const { default: script } = await import('../pos-uploader/MariamCoffeeUploader.ps1');
+    const version = (script.match(/\$version = '(\d+)'/) || [])[1] || '0';
+    const st = env.DB ? await env.DB.prepare("SELECT value FROM settings WHERE key = 'uploaderAutoUpdate'").first().catch(() => null) : null;
+    const on = st ? JSON.parse(st.value) !== false : true;
+    const installed = request.headers.get('x-uploader-version') || '';
+    if (env.DB && installed) await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind('uploaderSeen', JSON.stringify({ version: installed, at: new Date().toISOString() })).run().catch(() => {});
+    if (!on) return json({ version: installed || version, autoUpdate: false });
+    if (new URL(request.url).searchParams.get('script') !== '1') return json({ version, autoUpdate: true });
+    const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(script)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return new Response(script, { headers: { 'content-type': 'text/plain; charset=utf-8', 'x-version': version, 'x-sha256': sha, 'cache-control': 'no-store' } });
+  }
   // the till tables (open / closed orders, shifts) from the POS uploader v3: checked for deleted orders
   if (path === '/api/till-audit' && request.method === 'PUT') {
     if (!env.DATA || !env.DB) return json({ error: 'Storage is not configured on this deployment.' }, 503);
