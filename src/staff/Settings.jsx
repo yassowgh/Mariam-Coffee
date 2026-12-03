@@ -34,6 +34,7 @@ export default function Settings({ go }) {
       <EmailSetup />
       <PosUploader />
       <DriveSetup />
+      <Integrations />
       <Activity />
     </div>
   );
@@ -309,6 +310,37 @@ function DriveSetup() {
         {msg && <div className={'banner ' + (msg.ok ? 'ok' : 'bad')} role="status"><span>{msg.text}</span></div>}
         <div><button className="btn primary" disabled={busy || (!key && !st?.client_email)}>{busy ? 'Checking…' : 'Save and check'}</button></div>
       </form>
+    </div>
+  );
+}
+
+/** Other systems that send data here (MAPOS). Messages are kept as received until their format is mapped. */
+function Integrations() {
+  const [d, setD] = useState(null);
+  const [made, setMade] = useState(null);
+  const [msg, setMsg] = useState('');
+  const load = () => api('integration-keys').then(setD).catch((e) => setMsg(e.message));
+  useEffect(() => { load(); }, []);
+  if (!d) return null;
+  return (
+    <div className="card">
+      <div className="card-head"><div><h2>MAPOS connection</h2>
+        <p>Give MAPOS this address and key. Everything MAPOS sends is kept as it arrives, so its format can be checked and connected to the reports, stock and customers. It changes nothing in the sales or costs until then.</p></div></div>
+      {msg && <div className="banner bad"><span>{msg}</span></div>}
+      {d.sources.map((s) => (
+        <div key={s.source} className="stack" style={{ gap: 8 }}>
+          <p className="notice" style={{ margin: 0 }}>Address: <code>{s.url}</code> · key in the header <code>x-api-key</code> (or <code>Authorization: Bearer …</code>).<br />
+            {s.hasKey ? <>Key made {longDate(s.createdAt.slice(0, 10))}. </> : <b>No key yet. </b>}
+            {s.count ? <>Received {s.count} message{s.count === 1 ? '' : 's'}, last {new Date(s.last).toLocaleString('en-GB')}.</> : 'Nothing received yet.'}</p>
+          {made?.source === s.source && <div className="banner ok"><span>New key (shown only once, send it to MAPOS): <code style={{ userSelect: 'all' }}>{made.key}</code></span></div>}
+          <div><button className="btn" onClick={async () => { if (s.hasKey && !confirm('Make a new key? The old key stops working.')) return; try { const r = await api('integration-keys/' + s.source, { method: 'POST' }); setMade({ source: s.source, key: r.key }); load(); } catch (x) { setMsg(x.message); } }}>{s.hasKey ? 'Make a new key' : 'Make the key'}</button></div>
+          {s.recent.length > 0 && <details><summary>Last messages</summary>
+            {s.recent.map((m) => <div key={m.id} style={{ borderTop: '1px solid var(--line)', padding: '6px 0', fontSize: 12.5 }}>
+              <b>{new Date(m.received_at).toLocaleString('en-GB')}</b> · {m.method} {m.path} · {m.content_type || 'no type'} · {m.bytes} bytes
+              {m.body && <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto', margin: '4px 0 0' }}>{m.body}</pre>}</div>)}
+          </details>}
+        </div>
+      ))}
     </div>
   );
 }

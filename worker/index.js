@@ -235,6 +235,13 @@ async function route(request, env, url, ctx) {
   // The management app calls /management/api/…; /api/… keeps working too.
   const path = url.pathname.startsWith(APP + '/api/') ? url.pathname.slice(APP.length) : url.pathname;
   if (path === '/api/data') return handleData(request, env, ctx);
+  // other systems sending data (MAPOS): stored as received until their format is mapped
+  if (path.startsWith('/api/integrations/')) {
+    if (!env.DB || !env.DATA) return json({ error: 'Storage is not configured on this deployment.' }, 503);
+    const [, , , source, ...rest] = path.split('/');
+    const { handleIntegrationInbound } = await import('./integrations.js');
+    return handleIntegrationInbound(request, env, source || '', rest.join('/'));
+  }
   // automatic updates of the POS uploader: the café computer asks for the latest version on each run
   if (path === '/api/uploader/latest' && request.method === 'GET') {
     if (!(await allowed(request, env))) return json({ error: 'Wrong upload key.' }, 401);
