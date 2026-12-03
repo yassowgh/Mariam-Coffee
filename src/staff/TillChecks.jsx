@@ -25,9 +25,10 @@ export default function TillChecks() {
   const load = () => api('till-checks').then((r) => { setD(r); setNames(r.names || {}); }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []);
   const who = (u) => (u == null ? '–' : d?.names?.[u] ? `${d.names[u]}` : `Till user ${u}`);
-  const list = useMemo(() => (d?.events || []).filter((e) => (show === 'all' || (show === 'new' ? !e.baseline : e.baseline))
-    && (kind === 'all' || e.kind === kind)
-    && (!q || `${e.items || ''} ${e.before_items || ''} ${e.receipt_no || ''} ${e.order_uno || ''} ${e.dealer || ''}`.toLowerCase().includes(q.toLowerCase()))), [d, show, kind, q]);
+  const inTab = useMemo(() => (d?.events || []).filter((e) => show === 'all' || (show === 'new' ? !e.baseline : e.baseline)), [d, show]);
+  const kindCount = (k) => inTab.filter((e) => e.kind === k).length;
+  const list = useMemo(() => inTab.filter((e) => (kind === 'all' || e.kind === kind)
+    && (!q || `${e.items || ''} ${e.before_items || ''} ${e.receipt_no || ''} ${e.order_uno || ''} ${e.dealer || ''}`.toLowerCase().includes(q.toLowerCase()))), [inTab, kind, q]);
   if (err) return <div className="banner bad" role="alert"><span>{err}</span></div>;
   if (!d) return <p className="muted">Loading…</p>;
   const st = d.status;
@@ -55,10 +56,14 @@ export default function TillChecks() {
           <p>Every till upload is compared with the one before. “Order number missing” = the till skipped a closed-order number: the order was deleted; when the accounts still hold its receipt, its items are shown. “Logged in” = who had the till session open at that time.</p></div></div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <div className="seg" role="group" aria-label="Show">{[['new', `Since monitoring (${fresh.length})`], ['history', `History (${hist.length})`], ['all', 'All']].map(([k, l]) => <button key={k} aria-pressed={show === k} onClick={() => setShow(k)}>{l}</button>)}</div>
-          <select className="cell-input" style={{ maxWidth: 240 }} value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind"><option value="all">All kinds</option>{Object.entries(KIND).map(([k, [, l]]) => <option key={k} value={k}>{l}</option>)}</select>
+          <select className="cell-input" style={{ maxWidth: 280 }} value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind" autoComplete="off"><option value="all">All kinds ({inTab.length})</option>{Object.entries(KIND).map(([k, [, l]]) => <option key={k} value={k}>{l} ({kindCount(k)})</option>)}</select>
           <input className="inv-search" style={{ margin: 0 }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Item, receipt, table…" />
         </div>
-        {!list.length ? <p className="muted" style={{ margin: 0 }}>{show === 'new' ? 'Nothing deleted or changed since monitoring started.' : 'Nothing here.'}</p> : <>
+        {!list.length ? (
+          (kind !== 'all' || q) && inTab.length
+            ? <p className="muted" style={{ margin: 0 }}>None match the filter{kind !== 'all' ? ` “${KIND[kind][1]}”` : ''}{q ? ` and the search “${q}”` : ''}; {inTab.length} are hidden. <button className="btn small" onClick={() => { setKind('all'); setQ(''); }}>Show all</button></p>
+            : <p className="muted" style={{ margin: 0 }}>{show === 'new' ? 'Nothing deleted or changed since monitoring started.' : 'Nothing here.'}</p>
+        ) : <>
           <p className="muted" style={{ margin: 0 }}>{list.length} · {money2(sum(list))} where the amount is known</p>
           <div className="table-wrap"><table>
             <thead><tr><th>When</th><th>What</th><th>Receipt / order</th><th className="r">Amount</th><th>Items</th><th>Rung up by</th><th>Logged in</th><th /></tr></thead>
