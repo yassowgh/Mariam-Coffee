@@ -8,7 +8,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 export const PROVIDERS = {
-  gemini: { label: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-3.5-flash', extra: { reasoning_effort: 'low' }, think: 4000, // it thinks first: that counts in max_tokens
+  gemini: { label: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-3.5-flash', more: ['gemini-3.5-flash-lite'], extra: { reasoning_effort: 'low' }, think: 4000, // it thinks first: that counts in max_tokens
     signup: 'https://aistudio.google.com/apikey', note: 'Free tier with a daily limit; very good at Arabic and Turkish.' },
   groq: { label: 'Groq', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'meta-llama/llama-4-scout-17b-16e-instruct', signup: 'https://console.groq.com/keys', note: 'Free tier, very fast.' },
   mistral: { label: 'Mistral', url: 'https://api.mistral.ai/v1/chat/completions', model: 'mistral-small-latest', signup: 'https://console.mistral.ai/api-keys', note: 'Free “Experiment” plan.' },
@@ -112,7 +112,17 @@ export async function aiChat(env, db, { system, text, images = [], maxTokens = 4
         const p = PROVIDERS[name];
         const k = cfg.keys[name];
         const model = modelOf(name, k);
-        const call = () => openAICompatible(p, k.key, model, { system, text, images, maxTokens });
+        let used = model;
+        const call = async () => {
+          // each Gemini model has its own free daily allowance: when one is used up, the next model is tried
+          const list = [model, ...(model === p.model ? p.more || [] : [])];
+          for (let i = 0; ; i++) {
+            try { used = list[i]; return await openAICompatible(p, k.key, list[i], { system, text, images, maxTokens }); } catch (e) {
+              if (i + 1 < list.length && e?.status === 429 && /per ?day/i.test(e.message)) continue;
+              throw e;
+            }
+          }
+        };
         try { out = await call(); } catch (e) {
           // a per-minute limit (e.g. Gemini's free tier: "Please retry in 39s"): wait and try once more; it is not the daily limit
           const wait = e?.status === 429 && !/per ?day/i.test(e.message) ? Number(String(e.message).match(/retry in ([\d.]+)\s*s/i)?.[1]) : NaN;
@@ -120,7 +130,7 @@ export async function aiChat(env, db, { system, text, images = [], maxTokens = 4
           await new Promise((r) => setTimeout(r, (wait + 1) * 1000));
           try { out = await call(); } catch (e2) { throw e2?.status === 429 && !/per ?day/i.test(e2.message) ? Object.assign(new Error(`${name}: busy (per-minute limit), try again in a minute`), { minute: true }) : e2; }
         }
-        label = `${p.label} (${model})`;
+        label = `${p.label} (${used})`;
       }
       if (accept(out)) { await note(db, name, images.length ? 'vision' : 'text'); return { out, by: label, tried }; }
       tried.push(`${name}: answer could not be used`);
