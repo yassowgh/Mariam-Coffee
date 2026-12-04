@@ -112,7 +112,14 @@ export async function aiChat(env, db, { system, text, images = [], maxTokens = 4
         const p = PROVIDERS[name];
         const k = cfg.keys[name];
         const model = modelOf(name, k);
-        out = await openAICompatible(p, k.key, model, { system, text, images, maxTokens });
+        const call = () => openAICompatible(p, k.key, model, { system, text, images, maxTokens });
+        try { out = await call(); } catch (e) {
+          // a per-minute limit (e.g. Gemini's free tier: "Please retry in 39s"): wait and try once more; it is not the daily limit
+          const wait = e?.status === 429 && !/per ?day/i.test(e.message) ? Number(String(e.message).match(/retry in ([\d.]+)\s*s/i)?.[1]) : NaN;
+          if (!(wait <= 65)) throw e;
+          await new Promise((r) => setTimeout(r, (wait + 1) * 1000));
+          try { out = await call(); } catch (e2) { throw e2?.status === 429 && !/per ?day/i.test(e2.message) ? Object.assign(new Error(`${name}: busy (per-minute limit), try again in a minute`), { minute: true }) : e2; }
+        }
         label = `${p.label} (${model})`;
       }
       if (accept(out)) { await note(db, name, images.length ? 'vision' : 'text'); return { out, by: label, tried }; }
@@ -121,7 +128,7 @@ export async function aiChat(env, db, { system, text, images = [], maxTokens = 4
     } catch (e) {
       const msg = String(e?.message || e).slice(0, 160);
       tried.push(`${name}: ${msg}`);
-      if (isLimit(e?.status, msg)) await note(db, name, 'limit'); else await note(db, name, 'error');
+      if (!e?.minute && isLimit(e?.status, msg)) await note(db, name, 'limit'); else await note(db, name, 'error');
     }
   }
   const allLimited = tried.every((t) => /limit|quota|429|allowance|neurons/i.test(t));

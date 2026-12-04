@@ -25,6 +25,8 @@ export async function tmpOps(request, env) {
   }
   if (b.action === 'run') {
     // Gemini first for this run only: no Workers AI / other providers ahead of it
+    const uk = 'aiUsage:' + new Date().toISOString().slice(0, 10), u = (await get(uk)) || {};
+    if (u.gemini) { delete u.gemini.exhausted; await put(uk, u); }
     const saved = { ...ai };
     await put('aiProviders', { ...ai, order: ['gemini', ...ai.order.filter((x) => x !== 'gemini')] });
     try {
