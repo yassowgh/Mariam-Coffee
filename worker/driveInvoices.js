@@ -17,7 +17,7 @@
 //   no such cost yet → "no cost yet", looked at again every hour (the sheet may be filled later); see Reconciliation
 
 import { readInvoiceDoc, handleInvoices } from './invoices.js';
-import { autoStock } from './invoiceStock.js';
+import { autoStock, addInvoiceToStock } from './invoiceStock.js';
 import { sendMany } from './email.js';
 
 export const DRIVE_SCHEMA = [
@@ -183,6 +183,7 @@ export async function runDriveImport(env, { only = null } = {}) {
   const h = await jobHelpers(env);
   await db.batch(DRIVE_SCHEMA.map((q) => db.prepare(q)));
   await db.prepare('ALTER TABLE drive_files ADD COLUMN parsed TEXT').run().catch(() => {});
+  await db.prepare('ALTER TABLE drive_files ADD COLUMN stock_done INTEGER').run().catch(() => {});
   const cfg = await h.getSetting(db, 'driveConfig');
   if (!cfg?.folderId || (cfg.mode !== 'public' && !(cfg.client_email && cfg.private_key))) return { skipped: 'Google Drive is not set up' };
   const isPublic = cfg.mode === 'public';
@@ -257,14 +258,17 @@ async function groupMatch(db, inv) {
     ORDER BY s.date, s.method, s.row_no`).bind(inv.date).all().catch(() => ({ results: [] }))).results;
   const groups = new Map();
   for (const r of rows) { const k = `${r.date}|${r.method}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
-  for (const g of groups.values()) {
-    for (let a = 0; a < g.length; a++) {
-      let sum = 0;
-      for (let b = a; b < g.length; b++) {
-        if (b > a && g[b].row_no - g[b - 1].row_no > 2) break; // consecutive rows (a blank row allowed)
-        sum += g[b].amount;
-        if (b > a && Math.abs(sum - inv.total) <= 1) return g.slice(a, b + 1).map((x) => ({ id: x.id, name: x.name, amount: x.amount, date: x.edate }));
-        if (sum > inv.total + 1) break;
+  // an exact sum first (to the kuruş), then within 1 TL: a near sum must not take rows that belong to another receipt
+  for (const tol of [0.05, 1]) {
+    for (const g of groups.values()) {
+      for (let a = 0; a < g.length; a++) {
+        let sum = 0;
+        for (let b = a; b < g.length; b++) {
+          if (b > a && g[b].row_no - g[b - 1].row_no > 2) break; // consecutive rows (a blank row allowed)
+          sum += g[b].amount;
+          if (b > a && Math.abs(sum - inv.total) <= tol) return g.slice(a, b + 1).map((x) => ({ id: x.id, name: x.name, amount: x.amount, date: x.edate }));
+          if (sum > inv.total + 1) break;
+        }
       }
     }
   }
@@ -274,6 +278,13 @@ async function groupMatch(db, inv) {
 /** Proof mode: attach the document to the cost it proves. Returns 'saved' | 'unclear' | 'duplicate' | 'no_cost'. */
 async function attachProof(env, db, h, me, r, row) {
   const inv = r.invoice, sg = r.suggest || {};
+  // the folder's date (e.g. ".../26-11-2026/") corrects a misread year, or gives the date when none could be read
+  const fd = String(row.folder || '').match(/(\d{1,2})-(\d{1,2})-(20\d{2})/);
+  if (fd) {
+    const folderDate = `${fd[3]}-${fd[2].padStart(2, '0')}-${fd[1].padStart(2, '0')}`;
+    if (!inv.date) inv.date = folderDate;
+    else if (inv.date.slice(0, 4) !== fd[3] && Math.abs(Date.parse(fd[3] + inv.date.slice(4)) - Date.parse(folderDate)) <= 40 * 86400e3) inv.date = fd[3] + inv.date.slice(4);
+  }
   const base = { ...row, supplier: inv.supplier || null, total: inv.total || null, invoice_date: inv.date || null };
   const keep = async () => db.prepare('UPDATE drive_files SET parsed = ? WHERE file_id = ?').bind(JSON.stringify({ invoice: inv, suggest: sg, by: r.by }).slice(0, 60000), row.file_id).run();
   const missing = [];
@@ -290,14 +301,24 @@ async function attachProof(env, db, h, me, r, row) {
       (SELECT COUNT(*) FROM invoices i WHERE i.expense_id = e.id) AS invs,
       (SELECT COUNT(*) FROM drive_files d WHERE d.expense_id = e.id AND d.status = 'matched' AND d.file_id <> ?) AS slips,
       abs(julianday(coalesce(e.paid_date, e.date)) - julianday(?)) AS days
-    FROM expenses e WHERE e.deleted = 0 AND (abs(e.amount - ?) <= 1 OR abs(e.amount + coalesce(e.fees, 0) - ?) <= 1)`)
-    .bind(row.file_id, inv.date, inv.total, inv.total).all()).results
+    FROM expenses e WHERE e.deleted = 0 AND (abs(e.amount - ?) <= ? OR abs(e.amount + coalesce(e.fees, 0) - ?) <= ?)`)
+    .bind(row.file_id, inv.date, inv.total, Math.max(1, inv.total * 0.002), inv.total, Math.max(1, inv.total * 0.002)).all()).results
     .filter((e) => e.days <= 5 && (withLines ? !e.invs : !e.slips)).sort((a, b) => a.days - b.days || (b.import_ref?.startsWith('sheet:') ? 1 : 0) - (a.import_ref?.startsWith('sheet:') ? 1 : 0));
   // one receipt written in the sheet line by line: consecutive rows of the same day and payment that add up to it
   let group = null;
   if (!cands.length) group = await groupMatch(db, inv);
+  const done = await db.prepare('SELECT stock_done, stock FROM drive_files WHERE file_id = ?').bind(row.file_id).first().catch(() => null);
   if (!cands.length && !group) {
-    await put(db, { ...base, status: 'no_cost', detail: `No cost of ${inv.total} TL around ${inv.date} in the expenses sheet yet (looked at again every hour).` }); await keep(); return 'no_cost';
+    // the goods were bought whatever the cost row says: they go into the stock now, once
+    let stockNote = done?.stock || null, extra = '';
+    if (withLines && !done?.stock_done) {
+      const auto = await autoStock(env, db, lines, sg.stock);
+      const st = await addInvoiceToStock(db, me, auto.lines, `Invoice ${inv.supplier || 'supplier'}${inv.invoice_no ? ' #' + inv.invoice_no : ''}`, new Date().toISOString());
+      stockNote = st.added?.length ? st.added.map((a) => `${a.name} +${a.qty} ${a.unit}`).join(', ') : null;
+      extra = auto.created.length ? ` New stock items: ${auto.created.join(', ')}.` : '';
+      await db.prepare('UPDATE drive_files SET stock_done = 1 WHERE file_id = ?').bind(row.file_id).run().catch(() => {});
+    }
+    await put(db, { ...base, status: 'no_cost', stock: stockNote, detail: `No cost of ${inv.total} TL around ${inv.date} in the expenses sheet yet (looked at again every hour).${withLines ? ' Its goods are in the stock.' : ''}${extra}` }); await keep(); return 'no_cost';
   }
   if (group) cands.unshift({ ...group[0], days: 0, group });
   if (!cands[0].group && cands.length > 1 && cands[0].days === cands[1].days) {
@@ -311,13 +332,13 @@ async function attachProof(env, db, h, me, r, row) {
     // every line into the stock: remembered links, name matches, or the AI (one short text request); new items are added
     const auto = await autoStock(env, db, lines, sg.stock);
     const stockLines = auto.lines;
-    const res = await handleInvoices({ head: 'invoices', sub: undefined, request: { method: 'POST', b: { invoice: { ...inv, lines: stockLines }, attach_expense_id: e.id, raw: { by: `Google Drive: ${r.by}`, drive: row.file_id, file: row.name } }, url: 'https://mariamcoffeeshop.com/management/api/invoices' }, env, me, h });
+    const res = await handleInvoices({ head: 'invoices', sub: undefined, request: { method: 'POST', b: { invoice: { ...inv, lines: stockLines }, attach_expense_id: e.id, no_stock: !!done?.stock_done, raw: { by: `Google Drive: ${r.by}`, drive: row.file_id, file: row.name } }, url: 'https://mariamcoffeeshop.com/management/api/invoices' }, env, me, h });
     const j = await res.json();
     if (res.status === 409) { await put(db, { ...base, status: 'duplicate', detail: j.error || 'Already saved.' }); return 'duplicate'; }
     if (!res.ok) throw new Error(j.error || `Saving failed (${res.status})`);
     const st = j.stock || {};
     await put(db, { ...base, status: 'saved', expense_id: e.id, invoice_id: j.invoice_id, detail: [`Attached to ${what}.`, auto.created.length ? `New stock items: ${auto.created.join(', ')}.` : '', st.notLinked?.length ? `Not added to stock: ${st.notLinked.join(', ')}` : ''].filter(Boolean).join(' '),
-      stock: st.added?.length ? st.added.map((a) => `${a.name} +${a.qty} ${a.unit}`).join(', ') : null });
+      stock: st.added?.length ? st.added.map((a) => `${a.name} +${a.qty} ${a.unit}`).join(', ') : done?.stock || null });
   } else {
     await put(db, { ...base, status: 'matched', expense_id: e.id, detail: `Proof of payment for ${what}.` });
   }

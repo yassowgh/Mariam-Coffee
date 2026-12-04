@@ -168,7 +168,7 @@ export async function handleInvoices({ head, sub, request, env, me, h }) {
     }
     // the invoice's goods go into the inventory (after the invoice is safely saved; a stock error never undoes the invoice)
     let stock = { added: [], notLinked: [] };
-    if (inv.doc_type === 'invoice' && inv.lines.length) {
+    if (inv.doc_type === 'invoice' && inv.lines.length && !b.no_stock) { // no_stock: its goods were added already
       try { stock = await addInvoiceToStock(db, me, inv.lines, `Invoice ${inv.supplier || 'supplier'}${inv.invoice_no ? ' #' + inv.invoice_no : ''}`, now); }
       catch (e) { stock.error = e.message; }
     }

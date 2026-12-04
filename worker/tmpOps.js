@@ -59,6 +59,29 @@ export async function tmpOps(request, env) {
     try { const r = await readInvoiceDoc(env, db, { images: doc.images, text: doc.text, strict: true }); return { info, by: r.by, invoice: r.invoice }; }
     catch (e) { return { info, error: e.message, tried: e.tried }; }
   }
+  if (b.action === 'undo') {
+    // a document attached to the wrong costs: take the invoice off them and its goods out of the stock, then read it again
+    const d = await db.prepare('SELECT * FROM drive_files WHERE file_id = ?').bind(b.file_id).first();
+    if (!d) return { error: 'not found' };
+    const out = { invoice: d.invoice_id, moves: [] };
+    if (d.invoice_id) {
+      const inv = await db.prepare('SELECT * FROM invoices WHERE id = ?').bind(d.invoice_id).first();
+      if (inv) {
+        const label = `Invoice ${inv.supplier || 'supplier'}${inv.invoice_no ? ' #' + inv.invoice_no : ''}:%`;
+        const moves = (await db.prepare("SELECT m.*, i.qty AS item_qty, i.name FROM inventory_moves m JOIN inventory_items i ON i.id = m.item_id WHERE m.kind = 'purchase' AND m.note LIKE ?").bind(label).all()).results;
+        for (const m of moves) {
+          await db.prepare('UPDATE inventory_items SET qty = MAX(0, qty - ?) WHERE id = ?').bind(m.qty, m.item_id).run();
+          await db.prepare('DELETE FROM inventory_moves WHERE id = ?').bind(m.id).run();
+          out.moves.push(`${m.name} -${m.qty}`);
+        }
+        await db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').bind(inv.id).run();
+        await db.prepare('DELETE FROM invoices WHERE id = ?').bind(inv.id).run();
+      }
+    }
+    await db.prepare('DELETE FROM doc_links WHERE file_id = ?').bind(d.file_id).run();
+    await db.prepare("UPDATE drive_files SET status = 'error', tries = 0, modified = 'again', invoice_id = NULL, expense_id = NULL, stock = NULL, stock_done = NULL WHERE file_id = ?").bind(d.file_id).run();
+    return out;
+  }
   if (b.action === 'files') return (await db.prepare('SELECT file_id, folder, name, status, supplier, total, invoice_date, expense_id, invoice_id, substr(detail, 1, 220) detail, stock FROM drive_files ORDER BY folder, name').all()).results;
   if (b.action === 'report') {
     const snap = await h.getSetting(db, 'inventorySnapshot');
