@@ -54,7 +54,8 @@ async function openAICompatible(p, key, model, { system, text, images, maxTokens
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'HTTP-Referer': 'https://mariamcoffeeshop.com', 'X-Title': 'Mariam Coffee' },
     body: JSON.stringify({ model, temperature: 0, max_tokens: maxTokens + (p.think || 0), ...(p.extra || {}), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
   });
-  const body = await res.json().catch(() => ({}));
+  let body = await res.json().catch(() => ({}));
+  if (Array.isArray(body)) body = body[0] || {}; // Gemini sends its errors as a list
   if (!res.ok) { const e = new Error(body?.error?.message || body?.message || `HTTP ${res.status}`); e.status = res.status; throw e; }
   const out = body?.choices?.[0]?.message?.content;
   return Array.isArray(out) ? out.map((x) => x.text || '').join('') : String(out || '');
