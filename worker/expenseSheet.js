@@ -94,7 +94,9 @@ function accFor(cfg, accs, label) {
   if (cfg.accMap?.[k]) return Number(cfg.accMap[k]) || null;
   if (/^cash|nakit|نقد|كاش/.test(k)) { const c = accs.find((a) => a.type === 'cash' && /try|tl|cash/i.test(a.name)) || accs.find((a) => a.type === 'cash'); return c?.id || null; }
   const words = k.split(/[^a-z0-9؀-ۿ]+/).filter((w) => w.length >= 3 && !['bank', 'acc', 'account', 'hesap'].includes(w));
-  const hits = accs.map((a) => ({ id: a.id, n: words.filter((w) => fold(a.name).includes(w)).length })).filter((x) => x.n).sort((a, b) => b.n - a.n);
+  // a whole word counts double: "isra" is the account "İsra - Kuveyt Türk", not "Loan from Israa"
+  const score = (name) => { const n = fold(name), toks = n.split(/[^a-z0-9\u0600-\u06ff]+/); return words.reduce((t, w) => t + (toks.includes(w) ? 2 : n.includes(w) ? 1 : 0), 0); };
+  const hits = accs.map((a) => ({ id: a.id, n: score(a.name) })).filter((x) => x.n).sort((a, b) => b.n - a.n);
   return hits.length && (hits.length === 1 || hits[0].n > hits[1].n) ? hits[0].id : null;
 }
 
