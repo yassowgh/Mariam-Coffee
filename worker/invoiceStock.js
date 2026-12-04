@@ -67,7 +67,7 @@ export async function suggestStock(db, lines) {
 export async function addInvoiceToStock(db, me, rawLines, label, now) {
   const lines = rawLines.map((l) => ({ ...l, qty: Number(l.qty) || 0 }));
   const sugg = await suggestStock(db, lines);
-  const items = new Map((await db.prepare('SELECT id, name, unit, qty FROM inventory_items').all()).results.map((x) => [x.id, x]));
+  const items = new Map((await db.prepare('SELECT id, name, unit, qty FROM inventory_items WHERE active = 1').all()).results.map((x) => [x.id, x]));
   const add = new Map(), linkStmts = [], added = [], notLinked = [];
   lines.forEach((l, i) => {
     const key = nameKey(l.item || l.desc_orig);
@@ -99,11 +99,11 @@ export async function addInvoiceToStock(db, me, rawLines, label, now) {
 // ---------------------------------------------------------------- automatic: invoice lines → stock (Google Drive invoices)
 // Lines remembered from earlier invoices, or matched by name with a known unit conversion, are used as they are.
 // The rest go to the AI in ONE short text request (no picture): for each line it says whether it is something used or
-// sold in the café (ingredients, drinks, desserts, packaging, cleaning supplies — not services, repairs, bills, tools,
+// sold in the café (ingredients, drinks, desserts — not packaging, cleaning supplies, services, repairs, bills, tools,
 // equipment or shopping bags), which stock item it is, or a NEW stock item (name, category, unit), and how many stock
 // units the line is. New items are added to the stock list. Every answer is remembered (inventory_links), so the same
 // product on the next invoice needs no AI.
-export const STOCK_RULE = 'Only things used or sold in the café go into the stock: ingredients, drinks, desserts and food for sale, packaging (cups, lids, straws, napkins, boxes) and cleaning supplies. NOT: services, labour, repairs, bills, rent, fees, delivery, deposits, tools, equipment, machines, furniture, shopping bags (poşet), gifts.';
+export const STOCK_RULE = 'Only ingredients and things sold in the café go into the stock: coffee, milk and dairy, syrups, sauces, purées, tea, fruit, herbs (mint), bread and food for breakfast, desserts and cakes, drinks for sale (water, soda, Red Bull, juice). NOT (include=false): packaging and disposables (cups, lids, straws, napkins, boxes, bags, foil, gloves), cleaning supplies and detergents, services, labour, repairs, bills, rent, fees, delivery, deposits, tools, equipment, machines, furniture, gifts.';
 
 export async function autoStock(env, db, lines, suggest, now = new Date().toISOString()) {
   const out = lines.map((l, i) => {
