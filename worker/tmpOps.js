@@ -56,7 +56,7 @@ export async function tmpOps(request, env) {
     if (!f) return { error: 'file not found' };
     const doc = await publicDoc(env, f);
     const info = { images: doc?.images?.map((u) => u.length), text: doc?.text?.length };
-    try { const r = await readInvoiceDoc(env, db, { ...doc, strict: true }); return { info, by: r.by, invoice: r.invoice }; }
+    try { const r = await readInvoiceDoc(env, db, { images: doc.images, text: doc.text, strict: true }); return { info, by: r.by, invoice: r.invoice }; }
     catch (e) { return { info, error: e.message, tried: e.tried }; }
   }
   if (b.action === 'files') return (await db.prepare('SELECT file_id, folder, name, status, supplier, total, invoice_date, expense_id, invoice_id, substr(detail, 1, 220) detail, stock FROM drive_files ORDER BY folder, name').all()).results;

@@ -112,13 +112,10 @@ const publicPreview = (id) => pget(`https://drive.google.com/thumbnail?id=${enco
 const sniff = (b) => (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 ? 'application/pdf' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : '');
 
 async function pdfText(env, name, bytes) {
-  // the built-in PDF reader first (free); Cloudflare's converter only if it finds nothing
+  // the built-in PDF reader (free). No other converter: for a scanned page it would describe the picture in words,
+  // which is not the invoice — a scanned PDF is read as a picture instead.
   const { pdfToText } = await import('./slipReader.js');
-  const own = await pdfToText(bytes);
-  if (own.replace(/\s/g, '').length >= 60) return own;
-  if (!env.AI?.toMarkdown) return '';
-  const r = await env.AI.toMarkdown([{ name, blob: new Blob([bytes], { type: 'application/pdf' }) }]).catch(() => null);
-  return (Array.isArray(r) ? r[0]?.data : r?.data) || '';
+  return pdfToText(bytes);
 }
 
 /** A public file as the reader takes it. */
@@ -128,7 +125,11 @@ export async function publicDoc(env, f) {
   if (!type || type === 'application/pdf') { const d = await publicDownload(f.id); bytes = d.bytes; type = sniff(bytes) || type; }
   if (type === 'application/pdf') {
     const text = await pdfText(env, f.name, bytes);
-    if (text.replace(/\s/g, '').length >= 60) return { text: text.slice(0, 30000), mime: type };
+    if (text.replace(/\s/g, '').length >= 60) {
+      // the page as a picture too, in case the text is not enough (used only if reading the text fails)
+      const fallback = async () => { const p = await publicPreview(f.id).catch(() => null); return p?.bytes?.length > 1000 ? [toDataUrl(p.bytes, p.type.includes('png') ? 'image/png' : 'image/jpeg')] : null; };
+      return { text: text.slice(0, 30000), mime: type, fallback };
+    }
     // a scanned PDF: Google's picture of its first page
     const p = await publicPreview(f.id).catch(() => null);
     if (p?.bytes?.length > 1000) return { images: [toDataUrl(p.bytes, p.type.includes('png') ? 'image/png' : 'image/jpeg')], mime: type };
@@ -215,7 +216,9 @@ export async function runDriveImport(env, { only = null } = {}) {
         const doc = isPublic ? await publicDoc(env, f) : await docOf(env, token, f);
         if (doc?.mime && !row.mime) row.mime = doc.mime;
         if (!doc) { await put(db, { ...row, status: 'skipped', detail: 'Not a photo or PDF.' }); result.skipped++; continue; }
-        const r = await readInvoiceDoc(env, db, { ...doc, strict: true });
+        let r;
+        try { r = await readInvoiceDoc(env, db, { images: doc.images, text: doc.text, strict: true }); }
+        catch (e) { const imgs = doc.fallback ? await doc.fallback() : null; if (!imgs) throw e; r = await readInvoiceDoc(env, db, { images: imgs, strict: true }); }
         const out = proof ? await attachProof(env, db, h, me, r, row) : await decide(env, db, h, me, r, row);
         result[out]++;
       } catch (e) {
