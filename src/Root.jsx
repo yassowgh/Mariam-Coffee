@@ -10,6 +10,7 @@ import Inventory from './staff/Inventory.jsx';
 import Customers from './staff/Customers.jsx';
 import Purchases from './staff/Purchases.jsx';
 import TillChecks from './staff/TillChecks.jsx';
+import Issues from './staff/Issues.jsx';
 import Salaries from './staff/Salaries.jsx';
 import Schedule from './staff/Schedule.jsx';
 import Clock from './staff/Clock.jsx';
@@ -29,6 +30,7 @@ const AREAS = [
   ['inventory', 'Inventory', ['manager', 'accountant']],
   ['purchases', 'Purchases', ['barista', 'manager', 'accountant']],
   ['tillchecks', 'Till checks', ['manager', 'accountant']],
+  ['issues', 'To fix', ['manager', 'accountant']],
   ['schedule', 'Schedule', ['manager']],
   ['attendance', 'Timesheets', ['manager']],
   ['team', 'Team', ['manager', 'accountant']],
@@ -161,7 +163,7 @@ export default function Root() {
   const shell = { user, areas, account };
   const title = list.find(([k]) => k === area)?.[1] || 'Mariam Coffee';
   if (area === 'reports') return <App shell={shell} />;
-  const View = { clock: Clock, accounting: Accounting, finance: Finance, inventory: Inventory, customers: Customers, purchases: Purchases, tillchecks: TillChecks, salaries: Salaries, schedule: Schedule, attendance: Attendance, team: Team, website: WebsiteEditor, settings: Settings }[area];
+  const View = { clock: Clock, accounting: Accounting, finance: Finance, inventory: Inventory, customers: Customers, purchases: Purchases, tillchecks: TillChecks, issues: Issues, salaries: Salaries, schedule: Schedule, attendance: Attendance, team: Team, website: WebsiteEditor, settings: Settings }[area];
   return (
     <>
       <Header title={`Mariam Coffee · ${title}`} subtitle={`Signed in as ${user.name}`} areas={areas} account={account} />

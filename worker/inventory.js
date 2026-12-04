@@ -131,6 +131,10 @@ export async function handleInventory({ head, sub, request, env, me, h }) {
       await h.audit(db, me, 'inventory.add', { name: v.name });
       return h.json({ ok: true, id: r.meta.last_row_id });
     }
+    if (m === 'POST' && id && new URL(request.url).pathname.endsWith('/merge')) {
+      const r = await mergeItem(db, me, h, id, Number(b.into), b.factor);
+      return h.json({ ok: true, ...r });
+    }
     if (m === 'PATCH' && id) {
       const v = clean(b);
       const cols = Object.keys(v);
@@ -193,6 +197,36 @@ export async function handleInventory({ head, sub, request, env, me, h }) {
     return h.json({ since: SALES_START, rows: results.map((r) => ({ ...r, diff: Math.round((r.after - r.before) * 1000) / 1000 })) });
   }
   return h.fail(404, 'Not found');
+}
+
+/** Merge a duplicate item into another: its stock (× factor = units of the other per unit of this one), recipes, invoice links and
+ *  purchase lines move to the other item; this one is hidden with its history kept. */
+export async function mergeItem(db, me, h, fromId, intoId, factor) {
+  if (!fromId || !intoId || fromId === intoId) h.fail(400, 'Choose another item to merge into.');
+  const from = await db.prepare('SELECT * FROM inventory_items WHERE id = ?').bind(fromId).first();
+  const into = await db.prepare('SELECT * FROM inventory_items WHERE id = ? AND active = 1').bind(intoId).first();
+  if (!from || !into) h.fail(404, 'Item not found.');
+  const f = factor === '' || factor == null ? 1 : Number(factor);
+  if (!(f > 0)) h.fail(400, `How many ${into.unit} is one ${from.unit} of ${from.name}?`);
+  const now = h.nowIso();
+  const add = Math.round(from.qty * f * 1000) / 1000, after = Math.round((into.qty + add) * 1000) / 1000;
+  const note = `Merged from “${from.name}” (${from.qty} ${from.unit}${f !== 1 ? ` × ${f}` : ''})`;
+  const stmts = [
+    db.prepare("INSERT INTO inventory_moves (item_id, at, kind, qty, before, after, note, user_id) VALUES (?, ?, 'adjust', ?, ?, ?, ?, ?)").bind(into.id, now, after, into.qty, after, note, me.id),
+    db.prepare('UPDATE inventory_items SET qty = ?, updated_at = ?, updated_by = ? WHERE id = ?').bind(after, now, me.id, into.id),
+    db.prepare("INSERT INTO inventory_moves (item_id, at, kind, qty, before, after, note, user_id) VALUES (?, ?, 'adjust', 0, ?, 0, ?, ?)").bind(from.id, now, from.qty, `Merged into “${into.name}”`, me.id),
+    db.prepare("UPDATE inventory_items SET qty = 0, active = 0, note = ?, updated_at = ?, updated_by = ? WHERE id = ?").bind(`Merged into “${into.name}” (#${into.id})`, now, me.id, from.id),
+    // recipes: add to the other item's line when the menu item already uses it
+    db.prepare(`UPDATE inventory_recipes SET qty = qty + coalesce((SELECT r2.qty * ? FROM inventory_recipes r2 WHERE r2.pos_item = inventory_recipes.pos_item AND r2.inv_item = ?), 0)
+      WHERE inv_item = ? AND pos_item IN (SELECT pos_item FROM inventory_recipes WHERE inv_item = ?)`).bind(f, from.id, into.id, from.id),
+    db.prepare('DELETE FROM inventory_recipes WHERE inv_item = ? AND pos_item IN (SELECT pos_item FROM inventory_recipes WHERE inv_item = ?)').bind(from.id, into.id),
+    db.prepare('UPDATE inventory_recipes SET inv_item = ?, qty = qty * ? WHERE inv_item = ?').bind(into.id, f, from.id),
+    db.prepare('UPDATE inventory_links SET inv_item = ?, factor = coalesce(factor, 1) * ?, updated_at = ? WHERE inv_item = ?').bind(into.id, f, now, from.id),
+  ];
+  await db.batch(stmts);
+  await db.prepare('UPDATE purchase_request_lines SET inv_item = ? WHERE inv_item = ?').bind(into.id, from.id).run().catch(() => {});
+  await h.audit(db, me, 'inventory.merge', { from: from.id, into: into.id, factor: f });
+  return { into: into.name, qty: after, unit: into.unit };
 }
 
 /** Recipes: GET every menu item with its recipe and sales; PUT { pos_item, lines: [{ inv_item, qty }] } replaces one recipe. */

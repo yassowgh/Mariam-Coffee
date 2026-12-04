@@ -641,3 +641,4 @@ tr.inv-cat td { background: var(--surface-2); font-weight: 650; font-size: 13px;
 .kvkk p { font-size: 13.5px; line-height: 1.55; margin: 8px 0; max-height: 9.5em; overflow: auto; }
 .kvkk-agree { display: flex; gap: 8px; align-items: flex-start; font-weight: 600; font-size: 14px; }
 .kvkk-agree input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
+.wrap-text { white-space: pre-wrap; overflow-wrap: anywhere; }

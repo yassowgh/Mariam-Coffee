@@ -42,7 +42,7 @@ export default function Inventory() {
         {msg && <div className={'banner ' + (msg.ok ? 'ok' : 'bad')} role="status" style={{ marginTop: 10 }}><span>{msg.text}</span><button className="btn small ghost" onClick={() => setMsg(null)} aria-label="Dismiss">✕</button></div>}
       </div>
 
-      {edit && <ItemForm item={edit} categories={[...new Set([...data.categories, ...data.items.map((x) => x.category)])]} onClose={() => setEdit(null)} onSaved={(t) => { setEdit(null); done(t); }} />}
+      {edit && <ItemForm item={edit} items={data.items.filter((x) => x.active && x.id !== edit.id)} categories={[...new Set([...data.categories, ...data.items.map((x) => x.category)])]} onClose={() => setEdit(null)} onSaved={(t) => { setEdit(null); done(t); }} />}
       {historyOf && <History item={historyOf} onClose={() => setHistoryOf(null)} />}
 
       {tab === 'stock' && <StockTable groups={groups} onEdit={setEdit} onHistory={setHistoryOf} />}
@@ -217,11 +217,13 @@ function History({ item, onClose }) {
   );
 }
 
-function ItemForm({ item, categories, onClose, onSaved }) {
+function ItemForm({ item, items = [], categories, onClose, onSaved }) {
   const isNew = !item.id;
   const [v, setV] = useState({ name: item.name || '', category: item.category || categories[0] || '', unit: item.unit || 'pieces', min_qty: item.min_qty ?? '', note: item.note || '', qty: '', pack_size: item.pack_size ?? '', use_unit: item.use_unit || '' });
   const [newCat, setNewCat] = useState('');
   const [fix, setFix] = useState({ qty: '', reason: '' });
+  const [mg, setMg] = useState({ into: '', factor: '1' });
+  const target = items.find((x) => String(x.id) === String(mg.into));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (k) => (e) => setV({ ...v, [k]: e.target.value });
@@ -238,6 +240,10 @@ function ItemForm({ item, categories, onClose, onSaved }) {
       onSaved(isNew ? `Added ${v.name}.` : `Saved ${v.name}.`);
     } catch (x) { setErr(x.message); }
     setBusy(false);
+  }
+  async function merge() {
+    if (!target || !confirm(`Merge ${item.name} into ${target.name}? Its stock, recipes and invoice links move to ${target.name} and ${item.name} is hidden (its history is kept).`)) return;
+    try { const r = await api(`inventory/${item.id}/merge`, { method: 'POST', body: { into: target.id, factor: numIn(mg.factor) ?? 1 } }); onSaved(`Merged ${item.name} into ${r.into}: now ${n2(r.qty)} ${r.unit}.`); } catch (x) { setErr(x.message); }
   }
   async function remove() {
     if (!confirm(`Remove ${item.name} from the inventory? (Its history is kept.)`)) return;
@@ -263,6 +269,15 @@ function ItemForm({ item, categories, onClose, onSaved }) {
             <label className="field"><span>Correct quantity</span><input inputMode="decimal" value={fix.qty} onChange={(e) => setFix({ ...fix, qty: e.target.value })} /></label>
             <label className="field"><span>Reason (required)</span><input value={fix.reason} onChange={(e) => setFix({ ...fix, reason: e.target.value })} maxLength={300} /></label>
           </div>
+        </details>
+      )}
+      {!isNew && items.length > 0 && (
+        <details style={{ marginTop: 10 }}><summary style={{ cursor: 'pointer', fontWeight: 600 }}>Merge into another item (a duplicate)</summary>
+          <div className="form-grid" style={{ marginTop: 8 }}>
+            <label className="field"><span>Merge into</span><select value={mg.into} onChange={(e) => setMg({ ...mg, into: e.target.value })}><option value="">Choose…</option>{items.map((x) => <option key={x.id} value={x.id}>{x.name} ({n2(x.qty)} {x.unit})</option>)}</select></label>
+            {target && <label className="field"><span>{`${target.unit} in one ${item.unit.replace(/s$/, '')}`}</span><input inputMode="decimal" value={mg.factor} onChange={(e) => setMg({ ...mg, factor: e.target.value })} /></label>}
+          </div>
+          {target && <div style={{ marginTop: 8 }}><button type="button" className="btn" onClick={merge}>Merge: {target.name} becomes {n2(target.qty + item.qty * (numIn(mg.factor) ?? 1))} {target.unit}</button></div>}
         </details>
       )}
       <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>

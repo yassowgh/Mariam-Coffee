@@ -167,6 +167,36 @@ export async function syncSheet(env, h) {
   return res;
 }
 
+
+/** A sheet row's fix, from Reconciliation or the "To fix" tab: link to a cost, make a new cost, not a cost, or look again. */
+export async function rowAction(env, h, me, key, b) {
+  const db = env.DB;
+  const cfg = { ...DEFAULT_SHEET, ...((await h.getSetting(db, 'expenseSheet')) || {}) };
+  const row = await db.prepare('SELECT * FROM sheet_rows WHERE key = ?').bind(key).first();
+  if (!row) h.fail(404, 'Row not found.');
+  const now = h.nowIso();
+  if (b.action === 'link') {
+    const e = await db.prepare('SELECT id, name FROM expenses WHERE id = ? AND deleted = 0').bind(Number(b.expense_id)).first();
+    if (!e) h.fail(404, 'That cost does not exist.');
+    await db.prepare("UPDATE sheet_rows SET status = 'linked', expense_id = ?, detail = ?, changed_at = ? WHERE key = ?").bind(e.id, `Linked by ${me.name} to #${e.id} “${e.name}”.`, now, key).run();
+  } else if (b.action === 'new') {
+    await db.prepare("UPDATE sheet_rows SET status = 'check', detail = 'new', changed_at = ? WHERE key = ?").bind(now, key).run();
+    // a new cost even though similar ones exist
+    const { cats, accs } = await catalog(db);
+    const cat = catFor(cfg, cats, row.category), acc = accFor(cfg, accs, row.method);
+    if (!cat || !acc || !row.amount || !row.date) h.fail(400, 'The row is not complete or its category / payment is not linked yet.');
+    const ins = await db.prepare(`INSERT INTO expenses (name, category_id, amount, date, status, paid_date, account_id, reason, kind, import_ref, created_at, user_id, currency)
+      VALUES (?, ?, ?, ?, 'paid', ?, ?, ?, 'regular', ?, ?, ?, 'TRY')`).bind((row.description || row.category || 'Expense').slice(0, 160), cat, row.amount, row.date, row.date, acc,
+      `Expenses sheet row ${row.row_no} · ${row.category || ''}`.slice(0, 500), 'sheet:' + key, now, me.id).run();
+    await db.prepare("UPDATE sheet_rows SET status = 'imported', expense_id = ?, detail = ?, changed_at = ? WHERE key = ?").bind(ins.meta.last_row_id, `New cost made by ${me.name}.`, now, key).run();
+  } else if (b.action === 'ignore') {
+    await db.prepare("UPDATE sheet_rows SET status = 'ignored', detail = ?, changed_at = ? WHERE key = ?").bind(`Not a cost (marked by ${me.name}).`, now, key).run();
+  } else if (b.action === 'reset') {
+    await db.prepare("UPDATE sheet_rows SET status = 'unmapped', expense_id = NULL, detail = NULL, changed_at = ? WHERE key = ?").bind(now, key).run();
+  } else h.fail(400, 'Unknown action.');
+  await h.audit(db, me, 'reconcile.row', { key, action: b.action, expense: b.expense_id });
+}
+
 // ---------------------------------------------------------------- Accounting → Reconciliation
 //   GET  /api/reconcile                      rows, costs without proof, proof without a cost, mappings
 //   POST /api/reconcile/sync                 read the sheet now
@@ -199,31 +229,7 @@ export async function handleReconcile({ sub, request, env, me, h }) {
     return h.json({ ok: true, sync });
   }
   if (sub === 'row' && m === 'POST') {
-    const key = decodeURIComponent(parts[3] || '');
-    const row = await db.prepare('SELECT * FROM sheet_rows WHERE key = ?').bind(key).first();
-    if (!row) h.fail(404, 'Row not found.');
-    const b = await h.body(request);
-    const now = h.nowIso();
-    if (b.action === 'link') {
-      const e = await db.prepare('SELECT id, name FROM expenses WHERE id = ? AND deleted = 0').bind(Number(b.expense_id)).first();
-      if (!e) h.fail(404, 'That cost does not exist.');
-      await db.prepare("UPDATE sheet_rows SET status = 'linked', expense_id = ?, detail = ?, changed_at = ? WHERE key = ?").bind(e.id, `Linked by ${me.name} to #${e.id} “${e.name}”.`, now, key).run();
-    } else if (b.action === 'new') {
-      await db.prepare("UPDATE sheet_rows SET status = 'check', detail = 'new', changed_at = ? WHERE key = ?").bind(now, key).run();
-      // a new cost even though similar ones exist
-      const { cats, accs } = await catalog(db);
-      const cat = catFor(cfg, cats, row.category), acc = accFor(cfg, accs, row.method);
-      if (!cat || !acc || !row.amount || !row.date) h.fail(400, 'The row is not complete or its category / payment is not linked yet.');
-      const ins = await db.prepare(`INSERT INTO expenses (name, category_id, amount, date, status, paid_date, account_id, reason, kind, import_ref, created_at, user_id, currency)
-        VALUES (?, ?, ?, ?, 'paid', ?, ?, ?, 'regular', ?, ?, ?, 'TRY')`).bind((row.description || row.category || 'Expense').slice(0, 160), cat, row.amount, row.date, row.date, acc,
-        `Expenses sheet row ${row.row_no} · ${row.category || ''}`.slice(0, 500), 'sheet:' + key, now, me.id).run();
-      await db.prepare("UPDATE sheet_rows SET status = 'imported', expense_id = ?, detail = ?, changed_at = ? WHERE key = ?").bind(ins.meta.last_row_id, `New cost made by ${me.name}.`, now, key).run();
-    } else if (b.action === 'ignore') {
-      await db.prepare("UPDATE sheet_rows SET status = 'ignored', detail = ?, changed_at = ? WHERE key = ?").bind(`Not a cost (marked by ${me.name}).`, now, key).run();
-    } else if (b.action === 'reset') {
-      await db.prepare("UPDATE sheet_rows SET status = 'unmapped', expense_id = NULL, detail = NULL, changed_at = ? WHERE key = ?").bind(now, key).run();
-    } else h.fail(400, 'Unknown action.');
-    await h.audit(db, me, 'reconcile.row', { key, action: b.action, expense: b.expense_id });
+    await rowAction(env, h, me, decodeURIComponent(parts[3] || ''), await h.body(request));
     return h.json({ ok: true });
   }
   if (sub === 'doc' && m === 'POST') {

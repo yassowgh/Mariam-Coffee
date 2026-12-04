@@ -354,9 +354,15 @@ export async function attachToCost(env, h, me, fileId, expenseId) {
   const db = env.DB;
   const d = await db.prepare('SELECT * FROM drive_files WHERE file_id = ?').bind(fileId).first();
   if (!d) h.fail(404, 'Document not found.');
-  if (!d.parsed) h.fail(400, 'This document was not read clearly: use “Check and save” in Accounting → Google Drive.');
   const e = await db.prepare('SELECT id, name, amount, date FROM expenses WHERE id = ? AND deleted = 0').bind(Number(expenseId)).first();
   if (!e) h.fail(404, 'That cost does not exist.');
+  if (!d.parsed) {
+    // not read clearly: attached as proof only (its items, if any, are not added to the stock)
+    await db.prepare("UPDATE drive_files SET status = 'matched', expense_id = ?, detail = ?, processed_at = ? WHERE file_id = ?")
+      .bind(e.id, `Not read clearly; attached by ${me.name} to cost #${e.id} “${e.name}” as proof only (items not added to the stock).`, h.nowIso(), d.file_id).run();
+    await db.prepare('INSERT OR IGNORE INTO doc_links (file_id, expense_id) VALUES (?, ?)').bind(d.file_id, e.id).run();
+    return { ok: true, proofOnly: true };
+  }
   const p = JSON.parse(d.parsed), inv = p.invoice;
   const row = { file_id: d.file_id, name: d.name, mime: d.mime, modified: d.modified, link: d.link, folder: d.folder };
   const base = { ...row, supplier: inv.supplier || null, total: inv.total || null, invoice_date: inv.date || null };
