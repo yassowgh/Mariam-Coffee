@@ -301,12 +301,6 @@ async function route(request, env, url, ctx) {
     if (!value) return new Response('This download link has expired. Ask for a new one.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     return new Response(value, { headers: { 'content-type': metadata?.type || 'application/octet-stream', 'content-disposition': `attachment; filename="${metadata?.name || 'download'}"`, 'cache-control': 'no-store' } });
   }
-  // TEMPORARY (removed after use): stock snapshot + Drive reading on the live site (upload password)
-  if (path === '/api/tmp-ops' && request.method === 'POST') {
-    if (!(await allowed(request, env))) return json({ error: 'Wrong password.' }, 401);
-    const { tmpOps } = await import('./tmpOps.js');
-    try { return json(await tmpOps(request, env)); } catch (e) { return json({ error: e.message, stack: String(e.stack || '').slice(0, 800) }, 500); }
-  }
   if (path === '/api/media' || (path.startsWith('/media/') && request.method === 'GET')) return handleMedia(request, env, path);
   if (path === '/api/auth' && request.method === 'POST') {
     return (await allowed(request, env))

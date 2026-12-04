@@ -226,6 +226,8 @@ export async function runDriveImport(env, { only = null } = {}) {
         if (e.unclear) { await put(db, { ...row, status: 'unclear', detail: e.message }); result.unclear++; }
         else { await db.prepare('INSERT INTO drive_files (file_id, name, mime, modified, link, folder, status, detail, tries, processed_at) VALUES (?, ?, ?, ?, ?, ?, \'error\', ?, 1, ?) ON CONFLICT(file_id) DO UPDATE SET status = \'error\', detail = excluded.detail, modified = excluded.modified, tries = drive_files.tries + 1, processed_at = excluded.processed_at')
           .bind(row.file_id, row.name, row.mime, row.modified, row.link, row.folder, String(e.message).slice(0, 300), new Date().toISOString()).run(); result.errors++; }
+        // the AI's daily allowance ran out: not the file's fault, so it does not use up one of its 3 tries
+        if (/allowance|daily limit|rate.?limit/i.test(e.message)) await db.prepare('UPDATE drive_files SET tries = MAX(0, tries - 1) WHERE file_id = ?').bind(row.file_id).run();
       }
     }
     // errors that failed 3 times become unclear (the management is told)
