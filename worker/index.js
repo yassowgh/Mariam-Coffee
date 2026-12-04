@@ -305,6 +305,10 @@ async function route(request, env, url, ctx) {
   if (path === '/api/tmp-ai-key' && request.method === 'POST') {
     if (!(await allowed(request, env))) return json({ error: 'Wrong password.' }, 401);
     const b = await request.json();
+    if (b.list) {
+      const m = await (await fetch('https://openrouter.ai/api/v1/models')).json();
+      return json({ free: (m.data || []).filter((x) => /:free$/.test(x.id) && (x.architecture?.input_modalities || []).includes('image')).map((x) => ({ id: x.id, ctx: x.context_length })) });
+    }
     const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'aiProviders'").first();
     const cfg = row ? JSON.parse(row.value) : { order: [], keys: {} };
     cfg.keys = { ...(cfg.keys || {}), openrouter: { key: String(b.key || '').trim(), model: String(b.model || 'meta-llama/llama-4-scout:free') } };
