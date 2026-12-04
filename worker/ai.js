@@ -117,9 +117,12 @@ export async function aiChat(env, db, { system, text, images = [], maxTokens = 4
         const call = async () => {
           // each Gemini model has its own free daily allowance: when one is used up, the next model is tried
           const list = [model, ...(model === p.model ? p.more || [] : [])];
+          let busyRetry = false;
           for (let i = 0; ; i++) {
             try { used = list[i]; return await openAICompatible(p, k.key, list[i], { system, text, images, maxTokens }); } catch (e) {
               if (i + 1 < list.length && e?.status === 429 && /per ?day/i.test(e.message)) continue;
+              // "high demand" (503): wait a little and try the same model again, once
+              if ((e?.status === 503 || /high demand|overloaded|unavailable/i.test(e?.message)) && !busyRetry) { busyRetry = true; await new Promise((r) => setTimeout(r, 8000)); i--; continue; }
               throw e;
             }
           }
