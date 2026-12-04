@@ -67,8 +67,8 @@ export async function tmpOps(request, env) {
     if (d.invoice_id) {
       const inv = await db.prepare('SELECT * FROM invoices WHERE id = ?').bind(d.invoice_id).first();
       if (inv) {
-        const label = `Invoice ${inv.supplier || 'supplier'}${inv.invoice_no ? ' #' + inv.invoice_no : ''}:%`;
-        const moves = (await db.prepare("SELECT m.*, i.qty AS item_qty, i.name FROM inventory_moves m JOIN inventory_items i ON i.id = m.item_id WHERE m.kind = 'purchase' AND m.note LIKE ?").bind(label).all()).results;
+        const label = `Invoice ${inv.supplier || 'supplier'}${inv.invoice_no ? ' #' + inv.invoice_no : ''}:`;
+        const moves = (await db.prepare("SELECT m.*, i.qty AS item_qty, i.name FROM inventory_moves m JOIN inventory_items i ON i.id = m.item_id WHERE m.kind = 'purchase' AND substr(m.note, 1, length(?)) = ?").bind(label, label).all()).results;
         for (const m of moves) {
           await db.prepare('UPDATE inventory_items SET qty = MAX(0, qty - ?) WHERE id = ?').bind(m.qty, m.item_id).run();
           await db.prepare('DELETE FROM inventory_moves WHERE id = ?').bind(m.id).run();
