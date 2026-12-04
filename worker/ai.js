@@ -8,7 +8,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 export const PROVIDERS = {
-  gemini: { label: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-2.5-flash', signup: 'https://aistudio.google.com/apikey', note: 'Free tier with a daily limit; very good at Arabic and Turkish.' },
+  gemini: { label: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-3.5-flash', signup: 'https://aistudio.google.com/apikey', note: 'Free tier with a daily limit; very good at Arabic and Turkish.' },
   groq: { label: 'Groq', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'meta-llama/llama-4-scout-17b-16e-instruct', signup: 'https://console.groq.com/keys', note: 'Free tier, very fast.' },
   mistral: { label: 'Mistral', url: 'https://api.mistral.ai/v1/chat/completions', model: 'mistral-small-latest', signup: 'https://console.mistral.ai/api-keys', note: 'Free “Experiment” plan.' },
   openrouter: { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'meta-llama/llama-4-scout:free', signup: 'https://openrouter.ai/keys', note: 'Free models end in “:free”; small daily limit.' },
@@ -28,6 +28,9 @@ export function parseJson(text) {
 const today = () => new Date().toISOString().slice(0, 10);
 async function getS(db, key) { const r = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first(); return r ? JSON.parse(r.value) : null; }
 async function setS(db, key, value) { await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, JSON.stringify(value)).run(); }
+
+// Google retired the Gemini 2.x models for new keys: a saved 2.x name uses the current default instead
+const modelOf = (id, k) => (id === 'gemini' && /^gemini-(1|2)\./.test(k.model || '') ? PROVIDERS.gemini.model : k.model || PROVIDERS[id].model);
 
 /** { order: ['gemini', …], keys: { gemini: { key, model } } } */
 export async function aiConfig(db) { return (await getS(db, 'aiProviders')) || { order: [], keys: {} }; }
@@ -107,8 +110,9 @@ export async function aiChat(env, db, { system, text, images = [], maxTokens = 4
       } else {
         const p = PROVIDERS[name];
         const k = cfg.keys[name];
-        out = await openAICompatible(p, k.key, k.model || p.model, { system, text, images, maxTokens });
-        label = `${p.label} (${k.model || p.model})`;
+        const model = modelOf(name, k);
+        out = await openAICompatible(p, k.key, model, { system, text, images, maxTokens });
+        label = `${p.label} (${model})`;
       }
       if (accept(out)) { await note(db, name, images.length ? 'vision' : 'text'); return { out, by: label, tried }; }
       tried.push(`${name}: answer could not be used`);
@@ -145,7 +149,7 @@ export async function handleAiProviders({ request, env, me, h }) {
     const k = cfg.keys?.[b.id];
     if (!p || !k?.key) h.fail(400, 'Save the key first.');
     try {
-      const out = await openAICompatible(p, k.key, k.model || p.model, { system: 'Answer with one word.', text: 'Translate to English: "süt" (Turkish) and "حليب" (Arabic).', maxTokens: 20 });
+      const out = await openAICompatible(p, k.key, modelOf(b.id, k), { system: 'Answer with one word.', text: 'Translate to English: "süt" (Turkish) and "حليب" (Arabic).', maxTokens: 20 });
       return h.json({ ok: true, answer: out.slice(0, 80) });
     } catch (e) { return h.json({ ok: false, error: String(e.message).slice(0, 200), limit: isLimit(e.status, e.message) }); }
   }
