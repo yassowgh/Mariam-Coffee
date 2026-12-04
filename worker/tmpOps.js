@@ -11,8 +11,16 @@ export async function tmpOps(request, env) {
     const files = (await db.prepare("SELECT file_id, name, status, tries, detail, total, supplier FROM drive_files WHERE status IN ('unclear','error','no_cost') ORDER BY name").all()).results;
     return { ai: info(), usage: await get('aiUsage:' + new Date().toISOString().slice(0, 10)), files };
   }
+  if (b.action === 'savekey') {
+    // the Gemini key from the owner: after the free providers
+    ai.keys = { ...(ai.keys || {}), gemini: { key: String(b.key).trim(), model: '' } };
+    ai.order = [...(ai.order || []).filter((x) => x !== 'gemini'), 'gemini'];
+    await put('aiProviders', ai);
+    return { ai: info() };
+  }
   if (b.action === 'reset') {
     const r = await db.prepare("UPDATE drive_files SET status = 'error', tries = 0, emailed = 1 WHERE status IN ('unclear', 'error')").run();
+    for (const n of b.names || []) await db.prepare("UPDATE drive_files SET status = 'error', tries = 0, parsed = NULL WHERE name = ?").bind(n).run();
     return { reset: r.meta.changes };
   }
   if (b.action === 'run') {
