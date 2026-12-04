@@ -1,5 +1,7 @@
 // TEMPORARY (removed after use): read the unclear Drive documents again with Gemini first.
-import { runDriveImport } from './driveInvoices.js';
+import { runDriveImport, listPublic, publicDoc } from './driveInvoices.js';
+import { aiChat } from './ai.js';
+import { INVOICE_PROMPT } from './invoices.js';
 export async function tmpOps(request, env) {
   const db = env.DB;
   const b = await request.json().catch(() => ({}));
@@ -22,6 +24,16 @@ export async function tmpOps(request, env) {
     const r = await db.prepare("UPDATE drive_files SET status = 'error', tries = 0, emailed = 1 WHERE status IN ('unclear', 'error')").run();
     for (const n of b.names || []) await db.prepare("UPDATE drive_files SET status = 'error', tries = 0, parsed = NULL, modified = NULL WHERE name = ?").bind(n).run();
     return { reset: r.meta.changes };
+  }
+  if (b.action === 'probe') {
+    const uk = 'aiUsage:' + new Date().toISOString().slice(0, 10), u = (await get(uk)) || {};
+    if (u.gemini) { delete u.gemini.exhausted; await put(uk, u); }
+    const f = (await listPublic('1wVsy8Ths_VXVUqTahTqINYhIlJWqeQ9Y')).find((x) => x.name === b.name);
+    const d = await publicDoc(env, f);
+    try {
+      const r = await aiChat({ ...env, AI: undefined, ANTHROPIC_API_KEY: undefined }, db, { system: INVOICE_PROMPT, text: 'Read this invoice. Answer with the JSON only.', images: d.images || [], maxTokens: 4000 });
+      return { by: r.by, tried: r.tried, out: String(r.out).slice(0, 3000) };
+    } catch (e) { return { error: e.message, tried: e.tried }; }
   }
   if (b.action === 'run') {
     // Gemini first for this run only: no Workers AI / other providers ahead of it
