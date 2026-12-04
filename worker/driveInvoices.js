@@ -122,7 +122,7 @@ async function pdfText(env, name, bytes) {
 }
 
 /** A public file as the reader takes it. */
-async function publicDoc(env, f) {
+export async function publicDoc(env, f) {
   let type = f.mimeType;
   let bytes = null;
   if (!type || type === 'application/pdf') { const d = await publicDownload(f.id); bytes = d.bytes; type = sniff(bytes) || type; }

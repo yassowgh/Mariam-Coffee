@@ -49,6 +49,16 @@ export async function tmpOps(request, env) {
   }
   if (b.action === 'rows') return { rows: (await db.prepare("SELECT row_no, date, category, description, method, amount, status, detail FROM sheet_rows WHERE status NOT IN ('imported', 'linked') ORDER BY row_no").all()).results,
     cats: (await db.prepare('SELECT id, name FROM categories WHERE active = 1 ORDER BY name').all()).results.map((c) => `${c.id} ${c.name}`), accs: (await db.prepare('SELECT id, name FROM money_accounts WHERE active = 1').all()).results.map((a) => `${a.id} ${a.name}`), cfg: await h.getSetting(db, 'expenseSheet') };
+  if (b.action === 'try') {
+    const { publicDoc, listPublic } = await import('./driveInvoices.js');
+    const { readInvoiceDoc } = await import('./invoices.js');
+    const f = (await listPublic(b.folderId)).find((x) => x.name === b.name);
+    if (!f) return { error: 'file not found' };
+    const doc = await publicDoc(env, f);
+    const info = { images: doc?.images?.map((u) => u.length), text: doc?.text?.length };
+    try { const r = await readInvoiceDoc(env, db, { ...doc, strict: true }); return { info, by: r.by, invoice: r.invoice }; }
+    catch (e) { return { info, error: e.message, tried: e.tried }; }
+  }
   if (b.action === 'files') return (await db.prepare('SELECT file_id, folder, name, status, supplier, total, invoice_date, expense_id, invoice_id, substr(detail, 1, 220) detail, stock FROM drive_files ORDER BY folder, name').all()).results;
   if (b.action === 'report') {
     const snap = await h.getSetting(db, 'inventorySnapshot');
