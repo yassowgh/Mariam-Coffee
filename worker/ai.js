@@ -8,7 +8,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 export const PROVIDERS = {
-  gemini: { label: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-3.5-flash', signup: 'https://aistudio.google.com/apikey', note: 'Free tier with a daily limit; very good at Arabic and Turkish.' },
+  gemini: { label: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-3.5-flash', extra: { reasoning_effort: 'low' }, think: 4000, // it thinks first: that counts in max_tokens
+    signup: 'https://aistudio.google.com/apikey', note: 'Free tier with a daily limit; very good at Arabic and Turkish.' },
   groq: { label: 'Groq', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'meta-llama/llama-4-scout-17b-16e-instruct', signup: 'https://console.groq.com/keys', note: 'Free tier, very fast.' },
   mistral: { label: 'Mistral', url: 'https://api.mistral.ai/v1/chat/completions', model: 'mistral-small-latest', signup: 'https://console.mistral.ai/api-keys', note: 'Free “Experiment” plan.' },
   openrouter: { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'meta-llama/llama-4-scout:free', signup: 'https://openrouter.ai/keys', note: 'Free models end in “:free”; small daily limit.' },
@@ -51,7 +52,7 @@ async function openAICompatible(p, key, model, { system, text, images, maxTokens
   const res = await fetch(p.url, {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'HTTP-Referer': 'https://mariamcoffeeshop.com', 'X-Title': 'Mariam Coffee' },
-    body: JSON.stringify({ model, temperature: 0, max_tokens: maxTokens, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
+    body: JSON.stringify({ model, temperature: 0, max_tokens: maxTokens + (p.think || 0), ...(p.extra || {}), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) { const e = new Error(body?.error?.message || body?.message || `HTTP ${res.status}`); e.status = res.status; throw e; }

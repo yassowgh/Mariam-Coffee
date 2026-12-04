@@ -286,6 +286,10 @@ async function attachProof(env, db, h, me, r, row) {
     const folderDate = `${fd[3]}-${fd[2].padStart(2, '0')}-${fd[1].padStart(2, '0')}`;
     if (!inv.date) inv.date = folderDate;
     else if (inv.date.slice(0, 4) !== fd[3] && Math.abs(Date.parse(fd[3] + inv.date.slice(4)) - Date.parse(folderDate)) <= 40 * 86400e3) inv.date = fd[3] + inv.date.slice(4);
+  } else if (inv.date && row.modified) {
+    // no date in the folder name: the upload date's year corrects a misread year (e.g. 2024 for a receipt uploaded in 2026)
+    const y = row.modified.slice(0, 4), fixed = y + inv.date.slice(4);
+    if (inv.date.slice(0, 4) !== y && Math.abs(Date.parse(fixed) - Date.parse(row.modified)) <= 40 * 86400e3) inv.date = fixed;
   }
   const base = { ...row, supplier: inv.supplier || null, total: inv.total || null, invoice_date: inv.date || null };
   const keep = async () => db.prepare('UPDATE drive_files SET parsed = ? WHERE file_id = ?').bind(JSON.stringify({ invoice: inv, suggest: sg, by: r.by }).slice(0, 60000), row.file_id).run();

@@ -20,7 +20,7 @@ export async function tmpOps(request, env) {
   }
   if (b.action === 'reset') {
     const r = await db.prepare("UPDATE drive_files SET status = 'error', tries = 0, emailed = 1 WHERE status IN ('unclear', 'error')").run();
-    for (const n of b.names || []) await db.prepare("UPDATE drive_files SET status = 'error', tries = 0, parsed = NULL WHERE name = ?").bind(n).run();
+    for (const n of b.names || []) await db.prepare("UPDATE drive_files SET status = 'error', tries = 0, parsed = NULL, modified = NULL WHERE name = ?").bind(n).run();
     return { reset: r.meta.changes };
   }
   if (b.action === 'run') {
