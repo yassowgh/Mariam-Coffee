@@ -95,3 +95,63 @@ export async function addInvoiceToStock(db, me, rawLines, label, now) {
   for (let i = 0; i < stmts.length; i += 80) await db.batch(stmts.slice(i, i + 80));
   return { added, notLinked };
 }
+
+// ---------------------------------------------------------------- automatic: invoice lines → stock (Google Drive invoices)
+// Lines remembered from earlier invoices, or matched by name with a known unit conversion, are used as they are.
+// The rest go to the AI in ONE short text request (no picture): for each line it says whether it is something used or
+// sold in the café (ingredients, drinks, desserts, packaging, cleaning supplies — not services, repairs, bills, tools,
+// equipment or shopping bags), which stock item it is, or a NEW stock item (name, category, unit), and how many stock
+// units the line is. New items are added to the stock list. Every answer is remembered (inventory_links), so the same
+// product on the next invoice needs no AI.
+export const STOCK_RULE = 'Only things used or sold in the café go into the stock: ingredients, drinks, desserts and food for sale, packaging (cups, lids, straws, napkins, boxes) and cleaning supplies. NOT: services, labour, repairs, bills, rent, fees, delivery, deposits, tools, equipment, machines, furniture, shopping bags (poşet), gifts.';
+
+export async function autoStock(env, db, lines, suggest, now = new Date().toISOString()) {
+  const out = lines.map((l, i) => {
+    const s = suggest?.[i];
+    if (s?.from === 'skip') return { skip: true };
+    if (s?.inv_item && s.factor > 0) return { inv_item: s.inv_item, factor: s.factor };
+    return undefined;
+  });
+  const todo = out.map((x, i) => (x ? null : i)).filter((i) => i !== null && Number(lines[i].qty) > 0);
+  if (!todo.length) return { lines: lines.map((l, i) => ({ ...l, stock: out[i] })), created: [] };
+  const items = (await db.prepare('SELECT id, name, category, unit FROM inventory_items WHERE active = 1 ORDER BY category, name').all()).results;
+  const cats = [...new Set(items.map((x) => x.category))];
+  const { aiChat, parseJson } = await import('./ai.js');
+  const system = `You link a café's purchase-invoice lines to its stock list. ${STOCK_RULE}
+Answer with JSON only: {"lines": [ one object per invoice line: {"i": line number, "include": true/false, "stock_id": id of the matching stock item or null,
+"new": null or {"name": short English name like the stock list, "category": one of the stock categories (or a short new one), "unit": one of g, kg, ml, L, pieces, bottles, cans, packs, boxes, bags, bunches},
+"qty": how many stock units this whole line is (convert: 2 kg into a stock item counted in g = 2000; 6 bottles of 1 L milk into L = 6; a case of 24 cans = 24 cans)}.
+Use an existing stock item whenever it is the same product (any language or brand); only use "new" for a product not on the list. If the quantity in stock units cannot be known, give your best estimate from the line. ] }`;
+  const text = `Stock categories: ${cats.join(' | ')}\nStock list (id · name · unit):\n${items.map((x) => `${x.id} · ${x.name} · ${x.unit}`).join('\n')}\n\nInvoice lines:\n${todo.map((i) => `${i}. ${lines[i].desc_orig || ''} | ${lines[i].item || ''} | qty ${lines[i].qty} ${lines[i].unit || ''} | ${lines[i].total ?? ''} TL`).join('\n')}`;
+  let ans = [];
+  try {
+    const linesOf = (o) => { const j = parseJson(o); return Array.isArray(j) ? j : Array.isArray(j?.lines) ? j.lines : null; };
+    const r = await aiChat(env, db, { system, text, maxTokens: 2500, accept: (o) => !!linesOf(o) });
+    ans = linesOf(r.out) || [];
+  } catch (e) { console.log('autoStock AI', e.message); return { lines: lines.map((l, i) => ({ ...l, stock: out[i] })), created: [], error: e.message }; }
+  const byName = new Map(items.map((x) => [x.name.toLowerCase(), x]));
+  const created = [];
+  for (const a of ans) {
+    const i = Number(a?.i);
+    if (!todo.includes(i)) continue;
+    const q = Number(lines[i].qty) || 0;
+    if (a.include === false) { out[i] = { skip: true }; continue; }
+    let id = items.some((x) => x.id === Number(a.stock_id)) ? Number(a.stock_id) : null;
+    if (!id && a.new?.name) {
+      const name = String(a.new.name).trim().slice(0, 80);
+      const have = byName.get(name.toLowerCase());
+      if (have) id = have.id;
+      else {
+        const unit = String(a.new.unit || 'pieces').slice(0, 20), category = String(a.new.category || 'From invoices').slice(0, 60);
+        const r = await db.prepare('INSERT INTO inventory_items (name, category, unit, qty, sort, created_at, note) VALUES (?, ?, ?, 0, 999, ?, ?)')
+          .bind(name, category, unit, now, 'Added from a purchase invoice').run();
+        id = r.meta.last_row_id;
+        const it = { id, name, category, unit };
+        items.push(it); byName.set(name.toLowerCase(), it); created.push(name);
+      }
+    }
+    const per = q > 0 && Number(a.qty) > 0 ? Number(a.qty) / q : null;
+    if (id && per) out[i] = { inv_item: id, factor: Math.round(per * 10000) / 10000 };
+  }
+  return { lines: lines.map((l, i) => ({ ...l, stock: out[i] })), created };
+}

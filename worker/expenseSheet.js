@@ -10,6 +10,7 @@
 // proof (see driveInvoices.js); Reconciliation shows costs without proof and proof without a cost.
 
 export const SHEET_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS doc_links (file_id TEXT NOT NULL, expense_id INTEGER NOT NULL, PRIMARY KEY (file_id, expense_id))`,
   `CREATE TABLE IF NOT EXISTS sheet_rows (key TEXT PRIMARY KEY, row_no INTEGER, date TEXT, category TEXT, description TEXT, method TEXT,
     amount REAL, usd REAL, notes TEXT, status TEXT NOT NULL, expense_id INTEGER, detail TEXT, seen_at TEXT, changed_at TEXT)`,
 ];
@@ -234,7 +235,8 @@ export async function handleReconcile({ sub, request, env, me, h }) {
   const { cats, accs } = await catalog(db);
   const rows = (await db.prepare(`SELECT s.*, e.name AS e_name, e.amount AS e_amount, e.date AS e_date, e.deleted AS e_deleted,
       (SELECT COUNT(*) FROM invoices i WHERE i.expense_id = s.expense_id) AS invoices,
-      (SELECT COUNT(*) FROM drive_files d WHERE d.expense_id = s.expense_id AND d.status IN ('saved', 'saved_unpaid', 'matched')) AS docs
+      ((SELECT COUNT(*) FROM drive_files d WHERE d.expense_id = s.expense_id AND d.status IN ('saved', 'saved_unpaid', 'matched'))
+        + (SELECT COUNT(*) FROM doc_links l WHERE l.expense_id = s.expense_id)) AS docs
     FROM sheet_rows s LEFT JOIN expenses e ON e.id = s.expense_id ORDER BY s.date DESC, s.row_no DESC`).all().catch(() => ({ results: [] }))).results;
   const docs = (await db.prepare(`SELECT file_id, name, folder, link, status, detail, supplier, total, invoice_date, expense_id FROM drive_files
     WHERE status IN ('no_cost', 'unclear', 'error') ORDER BY invoice_date DESC`).all().catch(() => ({ results: [] }))).results;

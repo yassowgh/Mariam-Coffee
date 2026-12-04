@@ -10,6 +10,7 @@
 // (free allowance): several vision models are tried in turn.
 import { aiChat, parseJson } from './ai.js';
 import { addInvoiceToStock, suggestStock } from './invoiceStock.js';
+import { parseSlip } from './slipReader.js';
 import { purchaseAfterSave, purchaseBeforeSave } from './purchases.js';
 
 export const INVOICE_SCHEMA = [
@@ -218,9 +219,12 @@ export async function readInvoiceDoc(env, db, { images = [], text = '', ocr = fa
       return Math.abs(sum - total) <= 1 || Math.abs(sum + num(j.tax) - total) <= 1;
     };
     let r;
+    // bank slips / bill payments / tax receipts with text: the built-in reader, no AI
+    const slip = text ? parseSlip(text) : null;
     try {
-      if (strict) { try { r = await ask(careful); } catch { r = await ask(basic); } } else r = await ask(basic);
-      r.out = parseJson(r.out);
+      if (slip) r = { out: slip, by: 'built-in slip reader (no AI)' };
+      else if (strict) { try { r = await ask(careful); } catch { r = await ask(basic); } } else r = await ask(basic);
+      if (!slip) r.out = parseJson(r.out);
     } catch (e) {
       throw Object.assign(e, { status: 502 });
     }

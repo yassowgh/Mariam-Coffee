@@ -17,9 +17,12 @@
 //   no such cost yet → "no cost yet", looked at again every hour (the sheet may be filled later); see Reconciliation
 
 import { readInvoiceDoc, handleInvoices } from './invoices.js';
+import { autoStock } from './invoiceStock.js';
 import { sendMany } from './email.js';
 
 export const DRIVE_SCHEMA = [
+  // which costs a document proves (one invoice can cover several itemised rows of the expenses sheet)
+  `CREATE TABLE IF NOT EXISTS doc_links (file_id TEXT NOT NULL, expense_id INTEGER NOT NULL, PRIMARY KEY (file_id, expense_id))`,
   `CREATE TABLE IF NOT EXISTS drive_files (file_id TEXT PRIMARY KEY, name TEXT, mime TEXT, modified TEXT, link TEXT, folder TEXT,
     status TEXT NOT NULL, detail TEXT, supplier TEXT, total REAL, invoice_date TEXT, invoice_id INTEGER, expense_id INTEGER,
     stock TEXT, tries INTEGER NOT NULL DEFAULT 0, processed_at TEXT, emailed INTEGER NOT NULL DEFAULT 0)`,
@@ -109,6 +112,10 @@ const publicPreview = (id) => pget(`https://drive.google.com/thumbnail?id=${enco
 const sniff = (b) => (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 ? 'application/pdf' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : '');
 
 async function pdfText(env, name, bytes) {
+  // the built-in PDF reader first (free); Cloudflare's converter only if it finds nothing
+  const { pdfToText } = await import('./slipReader.js');
+  const own = await pdfToText(bytes);
+  if (own.replace(/\s/g, '').length >= 60) return own;
   if (!env.AI?.toMarkdown) return '';
   const r = await env.AI.toMarkdown([{ name, blob: new Blob([bytes], { type: 'application/pdf' }) }]).catch(() => null);
   return (Array.isArray(r) ? r[0]?.data : r?.data) || '';
@@ -155,11 +162,7 @@ async function docOf(env, token, f) {
   }
   if (f.mimeType === 'application/pdf') {
     const bytes = await gget(token, `${API}/files/${f.id}?alt=media&supportsAllDrives=true`, true);
-    let text = '';
-    if (env.AI?.toMarkdown) {
-      const r = await env.AI.toMarkdown([{ name: f.name, blob: new Blob([bytes], { type: 'application/pdf' }) }]).catch(() => null);
-      text = (Array.isArray(r) ? r[0]?.data : r?.data) || '';
-    }
+    const text = await pdfText(env, f.name, bytes);
     if (text.replace(/\s/g, '').length < 60) {
       // a scanned PDF has no text: use Drive's preview image of the first page
       if (f.thumbnailLink) {
@@ -242,6 +245,29 @@ async function put(db, r) {
       r.invoice_id ?? null, r.expense_id ?? null, r.stock || null, new Date().toISOString()).run();
 }
 
+/** Consecutive sheet rows (same day ±1, same payment method, without an invoice yet) whose amounts add up to the total. */
+async function groupMatch(db, inv) {
+  if (!(inv.total > 0) || !inv.date) return null;
+  const rows = (await db.prepare(`SELECT s.row_no, s.date, s.method, e.id, e.name, e.amount, e.date AS edate FROM sheet_rows s JOIN expenses e ON e.id = s.expense_id
+    WHERE s.status IN ('imported', 'linked') AND e.deleted = 0 AND abs(julianday(s.date) - julianday(?)) <= 1
+      AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.expense_id = e.id) AND NOT EXISTS (SELECT 1 FROM doc_links l WHERE l.expense_id = e.id)
+    ORDER BY s.date, s.method, s.row_no`).bind(inv.date).all().catch(() => ({ results: [] }))).results;
+  const groups = new Map();
+  for (const r of rows) { const k = `${r.date}|${r.method}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+  for (const g of groups.values()) {
+    for (let a = 0; a < g.length; a++) {
+      let sum = 0;
+      for (let b = a; b < g.length; b++) {
+        if (b > a && g[b].row_no - g[b - 1].row_no > 2) break; // consecutive rows (a blank row allowed)
+        sum += g[b].amount;
+        if (b > a && Math.abs(sum - inv.total) <= 1) return g.slice(a, b + 1).map((x) => ({ id: x.id, name: x.name, amount: x.amount, date: x.edate }));
+        if (sum > inv.total + 1) break;
+      }
+    }
+  }
+  return null;
+}
+
 /** Proof mode: attach the document to the cost it proves. Returns 'saved' | 'unclear' | 'duplicate' | 'no_cost'. */
 async function attachProof(env, db, h, me, r, row) {
   const inv = r.invoice, sg = r.suggest || {};
@@ -264,25 +290,35 @@ async function attachProof(env, db, h, me, r, row) {
     FROM expenses e WHERE e.deleted = 0 AND (abs(e.amount - ?) <= 1 OR abs(e.amount + coalesce(e.fees, 0) - ?) <= 1)`)
     .bind(row.file_id, inv.date, inv.total, inv.total).all()).results
     .filter((e) => e.days <= 5 && (withLines ? !e.invs : !e.slips)).sort((a, b) => a.days - b.days || (b.import_ref?.startsWith('sheet:') ? 1 : 0) - (a.import_ref?.startsWith('sheet:') ? 1 : 0));
-  if (!cands.length) {
+  // one receipt written in the sheet line by line: consecutive rows of the same day and payment that add up to it
+  let group = null;
+  if (!cands.length) group = await groupMatch(db, inv);
+  if (!cands.length && !group) {
     await put(db, { ...base, status: 'no_cost', detail: `No cost of ${inv.total} TL around ${inv.date} in the expenses sheet yet (looked at again every hour).` }); await keep(); return 'no_cost';
   }
-  if (cands.length > 1 && cands[0].days === cands[1].days) {
+  if (group) cands.unshift({ ...group[0], days: 0, group });
+  if (!cands[0].group && cands.length > 1 && cands[0].days === cands[1].days) {
     await put(db, { ...base, status: 'no_cost', detail: `Several costs of ${inv.total} TL around ${inv.date}: ${cands.slice(0, 4).map((e) => `#${e.id} “${e.name}”`).join(', ')}. Choose one in Reconciliation.` }); await keep(); return 'no_cost';
   }
   const e = cands[0];
+  const covered = e.group || [e];
+  const linkAll = () => db.batch(covered.map((c) => db.prepare('INSERT OR IGNORE INTO doc_links (file_id, expense_id) VALUES (?, ?)').bind(row.file_id, c.id)));
+  const what = e.group ? `${covered.length} rows of the expenses sheet (${covered.map((c) => `#${c.id}`).join(', ')}, together ${r2(covered.reduce((t, c) => t + c.amount, 0))} TL, ${e.date})` : `cost #${e.id} “${e.name}” (${e.amount} TL, ${e.date})`;
   if (withLines) {
-    const stockLines = lines.map((l, i) => { const s = sg.stock?.[i]; return { ...l, stock: s?.from === 'skip' ? { skip: true } : s?.inv_item && s.factor > 0 ? { inv_item: s.inv_item, factor: s.factor } : undefined }; });
+    // every line into the stock: remembered links, name matches, or the AI (one short text request); new items are added
+    const auto = await autoStock(env, db, lines, sg.stock);
+    const stockLines = auto.lines;
     const res = await handleInvoices({ head: 'invoices', sub: undefined, request: { method: 'POST', b: { invoice: { ...inv, lines: stockLines }, attach_expense_id: e.id, raw: { by: `Google Drive: ${r.by}`, drive: row.file_id, file: row.name } }, url: 'https://mariamcoffeeshop.com/management/api/invoices' }, env, me, h });
     const j = await res.json();
     if (res.status === 409) { await put(db, { ...base, status: 'duplicate', detail: j.error || 'Already saved.' }); return 'duplicate'; }
     if (!res.ok) throw new Error(j.error || `Saving failed (${res.status})`);
     const st = j.stock || {};
-    await put(db, { ...base, status: 'saved', expense_id: e.id, invoice_id: j.invoice_id, detail: [`Attached to cost #${e.id} “${e.name}” (${e.amount} TL, ${e.date}).`, st.notLinked?.length ? `Not added to stock (no stock item linked yet): ${st.notLinked.join(', ')}` : ''].filter(Boolean).join(' '),
+    await put(db, { ...base, status: 'saved', expense_id: e.id, invoice_id: j.invoice_id, detail: [`Attached to ${what}.`, auto.created.length ? `New stock items: ${auto.created.join(', ')}.` : '', st.notLinked?.length ? `Not added to stock: ${st.notLinked.join(', ')}` : ''].filter(Boolean).join(' '),
       stock: st.added?.length ? st.added.map((a) => `${a.name} +${a.qty} ${a.unit}`).join(', ') : null });
   } else {
-    await put(db, { ...base, status: 'matched', expense_id: e.id, detail: `Proof of payment for cost #${e.id} “${e.name}” (${e.amount} TL, ${e.date}).` });
+    await put(db, { ...base, status: 'matched', expense_id: e.id, detail: `Proof of payment for ${what}.` });
   }
+  await linkAll();
   await keep();
   return 'saved';
 }
@@ -299,7 +335,7 @@ export async function attachToCost(env, h, me, fileId, expenseId) {
   const row = { file_id: d.file_id, name: d.name, mime: d.mime, modified: d.modified, link: d.link, folder: d.folder };
   const base = { ...row, supplier: inv.supplier || null, total: inv.total || null, invoice_date: inv.date || null };
   if (inv.doc_type !== 'payment' && inv.lines?.length) {
-    const lines = inv.lines.map((l, i) => { const s = p.suggest?.stock?.[i]; return { ...l, stock: s?.inv_item && s.factor > 0 ? { inv_item: s.inv_item, factor: s.factor } : undefined }; });
+    const { lines } = await autoStock(env, db, inv.lines, p.suggest?.stock);
     const res = await handleInvoices({ head: 'invoices', sub: undefined, request: { method: 'POST', b: { invoice: { ...inv, lines }, attach_expense_id: e.id, raw: { by: `Google Drive: ${p.by}`, drive: d.file_id, file: d.name, linkedBy: me.name } }, url: 'https://mariamcoffeeshop.com/management/api/invoices' }, env, me, h });
     const j = await res.json();
     if (!res.ok) h.fail(res.status, j.error || 'Could not attach it.');
@@ -308,6 +344,7 @@ export async function attachToCost(env, h, me, fileId, expenseId) {
     await put(db, { ...base, status: 'matched', expense_id: e.id, detail: `Proof of payment for cost #${e.id} “${e.name}”, chosen by ${me.name}${Math.abs(e.amount - inv.total) > 1 ? ` (the cost is ${e.amount} TL, the document ${inv.total} TL)` : ''}.` });
   }
   await db.prepare('UPDATE drive_files SET parsed = ? WHERE file_id = ?').bind(d.parsed, d.file_id).run();
+  await db.prepare('INSERT OR IGNORE INTO doc_links (file_id, expense_id) VALUES (?, ?)').bind(d.file_id, e.id).run();
   return { ok: true };
 }
 

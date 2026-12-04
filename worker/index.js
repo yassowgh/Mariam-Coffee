@@ -301,6 +301,20 @@ async function route(request, env, url, ctx) {
     if (!value) return new Response('This download link has expired. Ask for a new one.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     return new Response(value, { headers: { 'content-type': metadata?.type || 'application/octet-stream', 'content-disposition': `attachment; filename="${metadata?.name || 'download'}"`, 'cache-control': 'no-store' } });
   }
+  // TEMPORARY (removed after use): save an AI provider key in the AI settings and test it (upload password)
+  if (path === '/api/tmp-ai-key' && request.method === 'POST') {
+    if (!(await allowed(request, env))) return json({ error: 'Wrong password.' }, 401);
+    const b = await request.json();
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'aiProviders'").first();
+    const cfg = row ? JSON.parse(row.value) : { order: [], keys: {} };
+    cfg.keys = { ...(cfg.keys || {}), openrouter: { key: String(b.key || '').trim(), model: String(b.model || 'meta-llama/llama-4-scout:free') } };
+    cfg.order = [...new Set([...(cfg.order || []), 'openrouter'])];
+    await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind('aiProviders', JSON.stringify(cfg)).run();
+    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${cfg.keys.openrouter.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: cfg.keys.openrouter.model, messages: [{ role: 'user', content: 'Translate to English, one word: süt' }], max_tokens: 10 }) });
+    const t = await r.text();
+    return json({ saved: true, order: cfg.order, providers: Object.keys(cfg.keys), test: r.status, answer: t.slice(0, 300) });
+  }
   if (path === '/api/media' || (path.startsWith('/media/') && request.method === 'GET')) return handleMedia(request, env, path);
   if (path === '/api/auth' && request.method === 'POST') {
     return (await allowed(request, env))
