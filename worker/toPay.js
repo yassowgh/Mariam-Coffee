@@ -83,9 +83,10 @@ export async function syncToPay(env, h) {
     const acc = accFor(map, accs, r.method);
     const due = r.date || k?.date || today;
     // already recorded as paid (e.g. the payment is in the expenses log): no second bill
-    const paidAlready = await db.prepare(`SELECT id, name, date FROM expenses WHERE deleted = 0 AND status = 'paid' AND abs(amount - ?) <= 1
+    // (same amount and same category, within 10 days before to 45 days after: an amount alone is not enough)
+    const paidAlready = await db.prepare(`SELECT id, name, date FROM expenses WHERE deleted = 0 AND status = 'paid' AND abs(amount - ?) <= 1 AND category_id = ?
       AND substr(coalesce(import_ref, ''), 1, 6) <> 'topay:' AND julianday(coalesce(paid_date, date)) - julianday(?) BETWEEN -10 AND 45
-      AND id NOT IN (SELECT expense_id FROM topay_rows WHERE expense_id IS NOT NULL) LIMIT 1`).bind(r.amount, due).first();
+      AND id NOT IN (SELECT expense_id FROM topay_rows WHERE expense_id IS NOT NULL) LIMIT 1`).bind(r.amount, cat, due).first();
     if (paidAlready) { await save(r, 'done', { expense_id: paidAlready.id, detail: `Already paid: cost #${paidAlready.id} “${paidAlready.name}” (${paidAlready.date}). No bill made.` }); res.done++; continue; }
     const ins = await db.prepare(`INSERT INTO expenses (name, category_id, amount, date, status, due_date, account_id, reason, kind, import_ref, created_at, user_id, currency)
       VALUES (?, ?, ?, ?, 'scheduled', ?, ?, ?, 'regular', ?, ?, ?, 'TRY')`)

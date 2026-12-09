@@ -11,6 +11,10 @@ export async function tmpOps(request, env) {
   const me = { ...owner, roles: ['owner'] };
   const out = {};
   if (b.action === 'suppliers') out.suppliers = await importSuppliers(env, h, me);
+  if (b.action === 'recheck') {
+    await db.prepare("DELETE FROM topay_rows WHERE row_no = ? AND status = 'done' AND expense_id = ?").bind(Number(b.row), Number(b.expense)).run();
+    out.topay = await syncToPay(env, h);
+  }
   if (b.action === 'link') {
     const cfg = (await h.getSetting(db, 'expenseSheet')) || {};
     cfg.catMap = { ...(cfg.catMap || {}) };
