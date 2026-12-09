@@ -216,7 +216,13 @@ async function records({ request, env, me, h }, id) {
   if (request.method === 'GET') {
     // all records (a café has a few thousand a year at most); the page filters them
     const { results } = await db.prepare(`${SELECT} WHERE e.deleted = 0 ORDER BY COALESCE(NULLIF(e.date, ''), e.due_date, '9999') DESC, e.id DESC`).all();
-    return h.json({ records: results, today: h.localParts().date });
+    // the invoice / payment slip from Google Drive attached to each cost (the first one), for the Receipt column
+    const docs = (await db.prepare(`SELECT d.expense_id AS eid, d.file_id, d.name, d.link FROM drive_files d WHERE d.expense_id IS NOT NULL
+      UNION SELECT l.expense_id, d.file_id, d.name, d.link FROM doc_links l JOIN drive_files d ON d.file_id = l.file_id`).all().catch(() => ({ results: [] }))).results;
+    const byExp = new Map();
+    for (const d of docs) if (!byExp.has(d.eid)) byExp.set(d.eid, { file_id: d.file_id, name: d.name, link: d.link || null, count: 0 });
+    for (const d of docs) byExp.get(d.eid).count++;
+    return h.json({ records: results.map((r) => (byExp.has(r.id) ? { ...r, doc: byExp.get(r.id) } : r)), today: h.localParts().date });
   }
   if (request.method === 'POST' && !id) {
     const r = await clean(db, await h.body(request), h);

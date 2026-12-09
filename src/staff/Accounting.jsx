@@ -277,10 +277,11 @@ function Records({ ctx }) {
     { key: 'category', label: 'Category' },
     { key: 'total', label: 'Amount', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.total.toFixed(2) },
     { key: 'status', label: 'Status', render: (r) => <span className={'pill ' + (r.status === 'paid' ? 'ok' : r.status === 'scheduled' && r.due_date < today ? 'bad' : 'warn')}>{statusText(r)}</span>, csv: statusText },
-    { key: 'payee', label: 'Paid to', fmt: (v) => v || '–' },
     { key: 'employee', label: 'Employee', fmt: (v) => v || '–' },
     { key: 'paid_by', label: 'Paid by', fmt: (v) => v || '–' },
-    { key: 'receipt', label: 'Receipt', render: (r) => (r.receipt ? <a href={`${import.meta.env.BASE_URL}api/receipts/${r.receipt}`} target="_blank" rel="noreferrer">View</a> : <span className="faint">–</span>), csv: (r) => (r.receipt ? 'yes' : '') },
+    { key: 'receipt', label: 'Receipt', render: (r) => (r.receipt ? <a href={`${import.meta.env.BASE_URL}api/receipts/${r.receipt}`} target="_blank" rel="noreferrer">Photo</a>
+      : r.doc ? <a href={r.doc.link || `${import.meta.env.BASE_URL}api/drive-invoices/file/${r.doc.file_id}`} target="_blank" rel="noreferrer" title={r.doc.name}>📄 {/\.pdf$/i.test(r.doc.name || '') ? 'PDF' : 'Invoice'}{r.doc.count > 1 ? ` (+${r.doc.count - 1})` : ''}</a>
+      : <span className="faint">–</span>), csv: (r) => (r.receipt ? 'photo' : r.doc ? r.doc.link || r.doc.name : ''), sortValue: (r) => (r.receipt || r.doc ? 1 : 0) },
     { key: 'act', label: '', render: (r) => (canEdit(r) ? (
       <span style={{ display: 'flex', gap: 2 }}>
         {r.status !== 'paid' && <button className="btn small" onClick={() => setPayFor(r)}>Mark paid</button>}
