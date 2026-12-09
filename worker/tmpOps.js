@@ -20,7 +20,7 @@ export async function tmpOps(request, env) {
     out.topay = await syncToPay(env, h);
   }
   out.categories = (await db.prepare('SELECT id, name FROM categories WHERE active = 1 ORDER BY name').all()).results;
-  out.topayRows = (await db.prepare("SELECT row_no, status, category, description, amount, detail FROM topay_rows WHERE status IN ('unmapped','incomplete') ORDER BY row_no").all().catch(() => ({ results: [] }))).results;
+  out.topayRows = (await db.prepare("SELECT row_no, status, category, description, amount, detail FROM topay_rows ORDER BY row_no").all().catch(() => ({ results: [] }))).results;
   out.suppliersNow = (await db.prepare('SELECT id, code, name, match FROM suppliers').all().catch(() => ({ results: [] }))).results;
   return out;
 }
