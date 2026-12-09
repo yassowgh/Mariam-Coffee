@@ -344,6 +344,9 @@ td.name { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 }
 .area[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .areas + .tabs { border-top: 1px solid var(--grid); }
+.sub-areas { padding-top: 0; }
+.sub-areas .area { min-height: 32px; border-radius: 8px; background: transparent; border-color: transparent; font-weight: 500; }
+.sub-areas .area[aria-current="page"] { background: var(--surface); border-color: var(--border); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .account { position: relative; flex: none; }
 .account-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-menu {

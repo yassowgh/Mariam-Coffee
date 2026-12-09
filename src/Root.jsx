@@ -19,6 +19,9 @@ import Team from './staff/Team.jsx';
 import Settings from './staff/Settings.jsx';
 import WebsiteEditor from './staff/WebsiteEditor.jsx';
 import Account from './staff/Account.jsx';
+import Suppliers from './staff/Suppliers.jsx';
+import ToPay from './staff/ToPay.jsx';
+import ProductCosts from './staff/ProductCosts.jsx';
 
 // [key, label, roles allowed (owner always)]
 const AREAS = [
@@ -31,6 +34,9 @@ const AREAS = [
   ['purchases', 'Purchases', ['barista', 'manager', 'accountant']],
   ['tillchecks', 'Till checks', ['manager', 'accountant']],
   ['issues', 'To fix', ['manager', 'accountant']],
+  ['topay', 'To pay', ['accountant']],
+  ['suppliers', 'Suppliers', ['manager', 'accountant']],
+  ['productcosts', 'Product costs', ['manager', 'accountant']],
   ['schedule', 'Schedule', ['manager']],
   ['attendance', 'Timesheets', ['manager']],
   ['team', 'Team', ['manager', 'accountant']],
@@ -38,6 +44,16 @@ const AREAS = [
   ['website', 'Website', []],
   ['settings', 'Settings', []],
 ];
+// The menu in 5 groups, each with plain sub-tabs: [group, label, [area, sub-tab label]...]. "Classic menu" (account menu)
+// shows the old flat list instead; the choice is kept on this device.
+const GROUPS = [
+  ['sales', 'Sales', [['reports', 'Sales reports'], ['customers', 'Customers'], ['tillchecks', 'Deleted orders (till)']]],
+  ['money', 'Money', [['topay', 'To pay'], ['accounting', 'Costs & invoices'], ['suppliers', 'Suppliers'], ['salaries', 'Salaries'], ['finance', 'Reports & P&L'], ['issues', 'To fix']]],
+  ['stock', 'Stock', [['inventory', 'Stock'], ['purchases', 'Purchase requests'], ['productcosts', 'Product costs']]],
+  ['team', 'Team', [['clock', 'Clock in / out'], ['schedule', 'Schedule'], ['attendance', 'Timesheets'], ['team', 'People']]],
+  ['settings', 'Settings', [['settings', 'Settings'], ['website', 'Website']]],
+];
+const groupOf = (k) => GROUPS.find(([, , tabs]) => tabs.some(([a]) => a === k));
 // owner: everything; accountant: sales, accounting, salaries; manager: schedule, timesheets, team, salaries; barista: clock
 // a manager who is not an accountant sees hours, not salaries
 const allowed = (user) => AREAS.filter(([, , roles]) => hasRole(user, ...roles))
@@ -51,6 +67,8 @@ export default function Root() {
   const [area, setArea] = useState(null);
   const [showAccount, setShowAccount] = useState(false);
   const [wantLogin, setWantLogin] = useState(false);
+  const [classic, setClassic] = useState(() => { try { return localStorage.getItem('mc-menu') === 'classic'; } catch { return false; } });
+  const setMenu = (c) => { setClassic(c); try { localStorage.setItem('mc-menu', c ? 'classic' : 'groups'); } catch { /* storage unavailable */ } };
 
   async function check() {
     try {
@@ -138,13 +156,31 @@ export default function Root() {
     );
   }
   const list = allowed(user);
-  const areas = list.length > 1 ? (
+  const can = new Set(list.map(([k]) => k));
+  // the groups this person may open, each with only the sub-tabs they may open
+  const groups = GROUPS.map(([g, label, tabs]) => [g, label, tabs.filter(([a]) => can.has(a)).map(([a, l]) => [a, a === 'salaries' && !hasRole(user, 'accountant') ? 'Monthly hours' : l])]).filter(([, , t]) => t.length);
+  const cur = groupOf(area)?.[0];
+  const subTabs = groups.find(([g]) => g === cur)?.[2] || [];
+  const areas = classic ? (list.length > 1 ? (
     <nav className="areas" aria-label="Sections">
       {list.map(([k, label]) => (
         <button key={k} className="area" aria-current={area === k ? 'page' : undefined} onClick={() => go(k)}>{label}</button>
       ))}
     </nav>
-  ) : null;
+  ) : null) : (
+    <>
+      {groups.length > 1 && <nav className="areas" aria-label="Sections">
+        {groups.map(([g, label, tabs]) => (
+          <button key={g} className="area" aria-current={cur === g ? 'page' : undefined} onClick={() => go(tabs[0][0])}>{label}</button>
+        ))}
+      </nav>}
+      {subTabs.length > 1 && <nav className="areas sub-areas" aria-label="Pages">
+        {subTabs.map(([k, label]) => (
+          <button key={k} className="area" aria-current={area === k ? 'page' : undefined} onClick={() => go(k)}>{label}</button>
+        ))}
+      </nav>}
+    </>
+  );
   const account = (
     <div className="account">
       <button className="btn small" onClick={() => setShowAccount((v) => !v)} aria-expanded={showAccount} title="Your account">
@@ -154,6 +190,7 @@ export default function Root() {
         <div className="account-menu" role="dialog" aria-label="Your account">
           <b>{user.name}</b>
           <span className="faint" style={{ fontSize: 12.5 }}>@{user.username} · {user.roles.map((r) => ROLE_LABELS[r]).join(', ')}</span>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13.5 }}><input type="checkbox" checked={classic} onChange={(e) => setMenu(e.target.checked)} /> Classic menu (the old list of sections)</label>
           <Account onClose={() => setShowAccount(false)} />
           <button className="btn" onClick={logout}>Sign out</button>
         </div>
@@ -161,9 +198,10 @@ export default function Root() {
     </div>
   );
   const shell = { user, areas, account };
-  const title = list.find(([k]) => k === area)?.[1] || 'Mariam Coffee';
+  const sub = subTabs.find(([k]) => k === area)?.[1];
+  const title = classic ? (list.find(([k]) => k === area)?.[1] || 'Mariam Coffee') : [groups.find(([g]) => g === cur)?.[1], sub].filter(Boolean).join(' · ') || 'Mariam Coffee';
   if (area === 'reports') return <App shell={shell} />;
-  const View = { clock: Clock, accounting: Accounting, finance: Finance, inventory: Inventory, customers: Customers, purchases: Purchases, tillchecks: TillChecks, issues: Issues, salaries: Salaries, schedule: Schedule, attendance: Attendance, team: Team, website: WebsiteEditor, settings: Settings }[area];
+  const View = { clock: Clock, accounting: Accounting, finance: Finance, inventory: Inventory, customers: Customers, purchases: Purchases, tillchecks: TillChecks, issues: Issues, topay: ToPay, suppliers: Suppliers, productcosts: ProductCosts, salaries: Salaries, schedule: Schedule, attendance: Attendance, team: Team, website: WebsiteEditor, settings: Settings }[area];
   return (
     <>
       <Header title={`Mariam Coffee · ${title}`} subtitle={`Signed in as ${user.name}`} areas={areas} account={account} />

@@ -41,7 +41,7 @@ export function useAccountingData(user) {
 
 /** Bookkeeping: add and correct records, categories and accounts, import. */
 export default function Accounting({ user, go }) {
-  const [view, setView] = useState('add');
+  const [view, setView] = useState('records');
   const [editing, setEditing] = useState(null); // a record being edited, or a prefilled new one
   const [scanMsg, setScanMsg] = useState('');
   const { loaded, error, ctx: base } = useAccountingData(user);
@@ -50,15 +50,15 @@ export default function Accounting({ user, go }) {
   const overdue = open.filter((r) => r.status === 'scheduled' && r.due_date < base.today);
   const ctx = { ...base, edit: (r) => { setEditing(r); setView('add'); window.scrollTo(0, 0); } };
   const tabs = [
-    ['add', editing?.id ? 'Edit record' : '＋ New record'],
-    ['scan', '📷 Scan invoices'],
-    ['drive', 'Google Drive'],
-    ['reconcile', 'Reconciliation'],
-    ['items', 'Item costs'],
-    ['records', `Records${records.length ? ` (${records.length})` : ''}`],
-    ['accounts', 'Accounts & categories'],
-    ['import', 'Upload files'],
-    ['costs', 'Barista costs'],
+    ['records', `All costs${records.length ? ` (${records.length})` : ''}`],
+    ['add', editing?.id ? 'Edit a cost' : '＋ Add a cost'],
+    ['scan', '📷 Scan an invoice'],
+    ['drive', 'Invoices from Drive'],
+    ['reconcile', 'Expenses sheet check'],
+    ['items', 'Prices paid per item'],
+    ['costs', 'Staff cost requests'],
+    ['import', 'Import a file'],
+    ['accounts', 'Bank accounts & categories'],
   ];
   return (
     <div className="stack">
@@ -271,6 +271,7 @@ function Records({ ctx }) {
     try { await api('expenses/' + r.id, { method: 'DELETE' }); ctx.reload(); } catch (e) { alert(e.message); }
   }
   const columns = [
+    { key: 'id', label: 'No.', fmt: (v) => <span className="faint">#{v}</span> },
     { key: 'date', label: 'Date', fmt: (v, r) => (v ? longDate(v) : <span className="faint">no date</span>), sortValue: (r) => r.date || r.due_date || '' },
     { key: 'name', label: 'What', render: (r) => <span className="wrap-cell" title={r.reason || ''}>{r.name}{r.kind !== 'regular' && <span className="pill" style={{ marginLeft: 6 }}>{KIND_SHORT[r.kind]}</span>}</span> },
     { key: 'category', label: 'Category' },

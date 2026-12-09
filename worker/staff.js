@@ -7,6 +7,9 @@ import { DRIVE_ROUTES, DRIVE_SCHEMA, handleDriveInvoices } from './driveInvoices
 import { INTEGRATION_ROUTES, INTEGRATION_SCHEMA, handleIntegrationKeys } from './integrations.js';
 import { SHEET_ROUTES, SHEET_SCHEMA, handleReconcile } from './expenseSheet.js';
 import { ISSUE_ROUTES, handleIssues } from './issues.js';
+import { TOPAY_ROUTES, handleToPay } from './toPay.js';
+import { SUPPLIER_ROUTES, handleSuppliers } from './suppliers.js';
+import { PRODUCT_COST_ROUTES, handleProductCosts } from './productCosts.js';
 // Staff side of the site: accounts and roles, shifts and
 // clock-in / clock-out with a location check. Stored in the D1 database "DB";
 // receipt photos go to the KV namespace "DATA".
@@ -551,6 +554,9 @@ export async function handleStaff(request, env, path, passwordOk) {
     if (INTEGRATION_ROUTES.includes(head)) return await handleIntegrationKeys({ head, sub, request, env, me, h });
     if (SHEET_ROUTES.includes(head)) return await handleReconcile({ head, sub, request, env, me, h });
     if (ISSUE_ROUTES.includes(head)) return await handleIssues({ head, sub, request, env, me, h });
+    if (TOPAY_ROUTES.includes(head)) return await handleToPay({ head, sub, request, env, me, h });
+    if (SUPPLIER_ROUTES.includes(head)) return await handleSuppliers({ head, sub, request, env, me, h });
+    if (PRODUCT_COST_ROUTES.includes(head)) return await handleProductCosts({ head, sub, request, env, me, h });
     if (TEAM_ROUTES.includes(head)) {
       const origin = new URL(request.url).origin;
       return await handleTeam({ head, sub, request, env, me, h, notify: (u, subject, text, html) => notify(env, h, origin, u, subject, text, html) });
@@ -603,4 +609,4 @@ export async function handleStaff(request, env, path, passwordOk) {
   }
 }
 
-export const STAFF_ROUTES = [...ISSUE_ROUTES, ...SHEET_ROUTES, ...INTEGRATION_ROUTES, ...DRIVE_ROUTES, ...TILL_ROUTES, ...PURCHASE_ROUTES, ...LOYALTY_ROUTES, ...INVENTORY_ROUTES, ...PLANNER_ROUTES, ...ACCOUNTING_ROUTES, ...EMAIL_ROUTES, ...PUBLIC_EMAIL_ROUTES, ...TEAM_ROUTES, 'login', 'logout', 'me', 'users', 'shifts', 'clock', 'attendance', 'site', 'activity', 'upload-token'];
+export const STAFF_ROUTES = [...ISSUE_ROUTES, ...TOPAY_ROUTES, ...SUPPLIER_ROUTES, ...PRODUCT_COST_ROUTES, ...SHEET_ROUTES, ...INTEGRATION_ROUTES, ...DRIVE_ROUTES, ...TILL_ROUTES, ...PURCHASE_ROUTES, ...LOYALTY_ROUTES, ...INVENTORY_ROUTES, ...PLANNER_ROUTES, ...ACCOUNTING_ROUTES, ...EMAIL_ROUTES, ...PUBLIC_EMAIL_ROUTES, ...TEAM_ROUTES, 'login', 'logout', 'me', 'users', 'shifts', 'clock', 'attendance', 'site', 'activity', 'upload-token'];
