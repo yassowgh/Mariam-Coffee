@@ -10,7 +10,7 @@ import { ITEMS as MENU_ITEMS, EXTRAS as MENU_EXTRAS } from '../site/src/menu.js'
 import { nameKey } from './invoiceStock.js';
 import { salaryEstimate } from './salaryEstimate.js';
 
-export const PRODUCT_COST_ROUTES = ['product-costs', 'salary-estimate'];
+export const PRODUCT_COST_ROUTES = ['product-costs', 'salary-estimate', 'product-groups'];
 const DEFAULTS = { waste: 0, packaging: {}, packCat: {}, prices: {}, basis: 'last' };
 const addMonths = (m, n) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); };
 
@@ -40,6 +40,29 @@ export async function handleProductCosts({ head, sub, request, env, me, h }) {
   const db = env.DB;
   h.need(me, 'manager', 'accountant');
   const m = request.method;
+  // the product groups of the sales reports: { groups: [names], map: { itemNo: group } } (only what people changed)
+  if (head === 'product-groups') {
+    const cur = (await h.getSetting(db, 'productGroups')) || { groups: null, map: {} };
+    if (m === 'GET') return h.json(cur);
+    if (m !== 'PUT') h.fail(405, 'Not allowed.');
+    const b = await h.body(request);
+    const groups = Array.isArray(b.groups) ? [...new Set(b.groups.map((g) => h.str(g, 40)).filter(Boolean))].slice(0, 40) : cur.groups;
+    const map = { ...(cur.map || {}) };
+    for (const [k, v] of Object.entries(b.map || {})) { if (!/^\d+$/.test(k)) continue; if (v) map[k] = h.str(v, 40); else delete map[k]; }
+    // a renamed group moves its items with it
+    // and the products grouped automatically follow the new name too (aliases: automatic name → name used)
+    const aliases = { ...(cur.aliases || {}) };
+    for (const [from, to0] of Object.entries(b.rename || {})) {
+      const to = h.str(to0, 40);
+      if (!to || to === from) continue;
+      for (const k of Object.keys(map)) if (map[k] === from) map[k] = to;
+      for (const a of Object.keys(aliases)) if (aliases[a] === from) aliases[a] = to;
+      if (!Object.values(aliases).includes(to)) aliases[from] = to;
+    }
+    await h.setSetting(db, 'productGroups', { groups, map, aliases });
+    await h.audit(db, me, 'productgroups.save', { groups: groups?.length, changed: Object.keys(b.map || {}).length });
+    return h.json({ ok: true, groups, map, aliases });
+  }
   if (head === 'salary-estimate') {
     h.need(me, 'accountant');
     const n = Math.min(24, Math.max(1, Number(new URL(request.url).searchParams.get('months')) || 6));
