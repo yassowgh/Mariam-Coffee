@@ -77,7 +77,7 @@ export default function DataTable({
   const active = f.oMin || f.oMax || f.aMin || f.aMax || f.q;
 
   return (
-    <div>
+    <div data-no-tools={filters?.search ? '' : undefined}>
       <div className="table-tools">
         {filters?.search && (
           <label className="field">

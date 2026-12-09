@@ -19,6 +19,7 @@ import Team from './staff/Team.jsx';
 import Settings from './staff/Settings.jsx';
 import WebsiteEditor from './staff/WebsiteEditor.jsx';
 import Account from './staff/Account.jsx';
+import TableTools from './components/TableTools.jsx';
 import Suppliers from './staff/Suppliers.jsx';
 import ToPay from './staff/ToPay.jsx';
 import ProductCosts from './staff/ProductCosts.jsx';
@@ -206,6 +207,7 @@ export default function Root() {
     <>
       <Header title={`Mariam Coffee · ${title}`} subtitle={`Signed in as ${user.name}`} areas={areas} account={account} />
       <main>{View ? <View user={user} go={go} /> : null}</main>
+      <TableTools />
     </>
   );
 }

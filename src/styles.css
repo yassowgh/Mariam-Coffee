@@ -645,3 +645,10 @@ tr.inv-cat td { background: var(--surface-2); font-weight: 650; font-size: 13px;
 .kvkk-agree { display: flex; gap: 8px; align-items: flex-start; font-weight: 600; font-size: 14px; }
 .kvkk-agree input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
 .wrap-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* search and filters above every table (components/TableTools.jsx) */
+.tt-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; }
+.tt-bar .tt-search { flex: 1 1 200px; max-width: 280px; }
+.tt-bar .tt-select { flex: 0 1 auto; max-width: 220px; }
+.tt-bar .tt-count { font-size: 12.5px; }
+tr[data-tt-hide] { display: none; }

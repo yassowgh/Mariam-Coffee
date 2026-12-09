@@ -21,6 +21,7 @@ import Products from './views/Products.jsx';
 import Orders from './views/Orders.jsx';
 import Reconciliation from './views/Reconciliation.jsx';
 import Profit from './views/Profit.jsx';
+import TableTools from './components/TableTools.jsx';
 
 const TABS = [
   ['dashboard', 'Dashboard'],
@@ -250,6 +251,7 @@ export default function App({ shell }) {
         }
       />
       <main>
+        <TableTools />
         {notice && (
           <div className={'banner ' + notice.kind} role="status">
             <span>{notice.text}</span>
