@@ -188,6 +188,9 @@ export default {
       // done here, not left running in the background (a cron run may take up to 15 minutes)
       try {
         const h = await jobHelpers(env);
+        // the bills to pay first, so the expenses sheet links their payments instead of making second costs
+        try { const { syncToPay } = await import('./toPay.js'); console.log('to pay', JSON.stringify(await syncToPay(env, h))); }
+        catch (e) { console.error('to pay', e); await h.setSetting(env.DB, 'toPayStatus', { at: new Date().toISOString(), ok: false, error: e.message }); }
         try { console.log('expenses sheet', JSON.stringify(await syncSheet(env, h))); }
         catch (e) { console.error('expenses sheet', e); await h.setSetting(env.DB, 'expenseSheetStatus', { at: new Date().toISOString(), ok: false, error: e.message }); }
         console.log('drive invoices', JSON.stringify(await runDriveImport(env)));

@@ -29,20 +29,22 @@ export default function Issues() {
     try { const r = await fn(); setMsg({ ok: true, text: r || 'Done.' }); await load(); } catch (x) { setMsg({ ok: false, text: x.message }); } finally { setBusy(''); }
   };
   const p = { costs: d.costs, notes, busy, act };
-  const total = d.docs.length + d.rows.length;
+  const topay = d.topay || [];
+  const total = d.docs.length + d.rows.length + topay.length;
   return (
     <div className="stack">
       <div className="card">
         <h2>To fix</h2>
         <p className="muted" style={{ marginTop: 4 }}>Invoices and payment slips from the Google Drive folder that are not matched to a cost, and rows of the expenses sheet that need a person. Fix one here, or write a comment: the owner, managers and the accountant get it by email. A fixed item leaves this list.</p>
         <div className="seg" role="group" aria-label="Show">
-          {[['all', `All (${total})`], ['docs', `Documents (${d.docs.length})`], ['rows', `Sheet rows (${d.rows.length})`], ['fixed', `Recently fixed (${d.fixed.length})`]].map(([k, l]) => <button key={k} aria-pressed={show === k} onClick={() => setShow(k)}>{l}</button>)}
+          {[['all', `All (${total})`], ['docs', `Documents (${d.docs.length})`], ['rows', `Sheet rows (${d.rows.length})`], ['topay', `To pay rows (${topay.length})`], ['fixed', `Recently fixed (${d.fixed.length})`]].map(([k, l]) => <button key={k} aria-pressed={show === k} onClick={() => setShow(k)}>{l}</button>)}
         </div>
         {msg && <div className={'banner ' + (msg.ok ? 'ok' : 'bad')} style={{ marginTop: 8 }}><span>{msg.text}</span></div>}
       </div>
       {show !== 'fixed' && !total && <div className="card"><p className="muted" style={{ margin: 0 }}>Nothing to fix. ✓</p></div>}
       {(show === 'all' || show === 'docs') && d.docs.map((x) => <DocCard key={x.file_id} x={x} {...p} />)}
       {(show === 'all' || show === 'rows') && d.rows.map((r) => <RowCard key={r.key} r={r} {...p} />)}
+      {(show === 'all' || show === 'topay') && topay.map((r) => <ToPayCard key={r.key} r={r} {...p} />)}
       {show === 'fixed' && (!d.fixed.length ? <div className="card"><p className="muted" style={{ margin: 0 }}>Nothing with comments was fixed in the last 14 days.</p></div> : (
         <div className="card"><div className="table-wrap"><table>
           <thead><tr><th>Item</th><th>What happened</th><th>Last comment</th></tr></thead>
@@ -117,6 +119,22 @@ function RowCard({ r, costs, notes, busy, act }) {
         <button className="btn small ghost" disabled={!!busy} onClick={() => row({ action: 'ignore' }, 'Marked as not a cost.')}>Not a cost</button>
       </div>
       <Notes kind="row" id={r.key} list={notes['row:' + r.key]} busy={busy} act={act} />
+    </div>
+  );
+}
+
+function ToPayCard({ r, notes, busy, act }) {
+  return (
+    <div className="card stack" style={{ gap: 8 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between' }}>
+        <div><span className="pill">“To pay” row {r.row_no}</span> <b dir={dir(r.description || r.category)}>{r.description || r.category || '–'}</b></div>
+        <span className="pill bad">{r.status === 'incomplete' ? 'Needs a TL amount' : 'Category not linked'}</span>
+      </div>
+      <div className="muted" style={{ fontSize: 13.5 }}>{[r.date ? longDate(r.date) : 'no date', r.category, r.method, r.amount != null ? money2(r.amount) : r.usd ? `$${r.usd}` : 'no amount', r.notes].filter(Boolean).join(' · ')}</div>
+      {r.detail && <div className="wrap-text" style={{ fontSize: 13.5 }}>{r.detail}</div>}
+      <div className="muted" style={{ fontSize: 13 }}>Fix it in the “to pay” tab of the sheet; it is read again within the hour (or Money → To pay → Sync now).</div>
+      <div><button className="btn small ghost" disabled={!!busy} onClick={() => act('ignore', async () => { await api('issues/topay/' + encodeURIComponent(r.key), { method: 'POST', body: { action: 'ignore' } }); return 'Marked as not a bill.'; })}>Not a bill</button></div>
+      <Notes kind="topay" id={r.key} list={notes['topay:' + r.key]} busy={busy} act={act} />
     </div>
   );
 }

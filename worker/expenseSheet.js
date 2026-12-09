@@ -28,7 +28,7 @@ const CAT_GUESS = {
   'مشروع الفطور': ['Breakfast Materials'], 'حليب ومشتقاته': ['Bar Materials', 'Milk & dairy'],
 };
 // lower case without accents; Arabic letters are kept whole (NFD would split the hamza off أ ئ ؤ)
-const fold = (s) => String(s || '').toLocaleLowerCase('tr').normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').replace(/ı/g, 'i').replace(/\s+/g, ' ').trim();
+export const fold = (s) => String(s || '').toLocaleLowerCase('tr').normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').replace(/ı/g, 'i').replace(/\s+/g, ' ').trim();
 const CAT_GUESS_F = Object.fromEntries(Object.entries(CAT_GUESS).map(([k, v]) => [fold(k), v]));
 
 /** CSV (RFC 4180, quotes and line breaks inside quotes). */
@@ -42,9 +42,9 @@ export function parseCsv(text) {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows;
 }
-const money = (v) => { const t = String(v || '').replace(/[^\d.,-]/g, ''); if (!t) return null; const n = Number(t.replace(/,/g, '')); return Number.isFinite(n) && n !== 0 ? Math.round(n * 100) / 100 : null; };
-const isoDate = (v) => { const m = String(v || '').trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : null; };
-async function sha(s) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join(''); }
+export const money = (v) => { const t = String(v || '').replace(/[^\d.,-]/g, ''); if (!t) return null; const n = Number(t.replace(/,/g, '')); return Number.isFinite(n) && n !== 0 ? Math.round(n * 100) / 100 : null; };
+export const isoDate = (v) => { const m = String(v || '').trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : null; };
+export async function sha(s) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join(''); }
 
 export async function fetchSheet(cfg) {
   const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(cfg.tab)}`;
@@ -72,14 +72,14 @@ export async function sheetRows(cfg) {
   return out;
 }
 
-async function catalog(db) {
+export async function catalog(db) {
   return {
     cats: (await db.prepare('SELECT id, name FROM categories WHERE active = 1').all()).results,
     accs: (await db.prepare('SELECT id, name, type FROM money_accounts WHERE active = 1').all()).results,
   };
 }
 /** Category id for a sheet category: the owner's choice, else the first existing guess. */
-function catFor(cfg, cats, label) {
+export function catFor(cfg, cats, label) {
   const k = fold(label);
   if (cfg.catMap?.[k]) return Number(cfg.catMap[k]) || null;
   const exact = cats.find((c) => fold(c.name) === k);
@@ -88,7 +88,7 @@ function catFor(cfg, cats, label) {
   return null;
 }
 /** Account id for a payment method: the owner's choice, else by its words (CASH → cash, EMA GRUP → EMA - Ziraat …). */
-function accFor(cfg, accs, label) {
+export function accFor(cfg, accs, label) {
   const k = fold(label);
   if (!k) return null;
   if (cfg.accMap?.[k]) return Number(cfg.accMap[k]) || null;
@@ -138,11 +138,14 @@ export async function syncSheet(env, h) {
     // the same cost already here (entered by hand, from the Notion import or from a Drive invoice)?
     const cands = (await db.prepare(`SELECT e.id, e.name, e.amount, e.date, e.import_ref, (SELECT i.raw FROM invoices i WHERE i.expense_id = e.id LIMIT 1) AS inv_raw
       FROM expenses e WHERE e.deleted = 0 AND (e.import_ref IS NULL OR e.import_ref NOT LIKE 'sheet:%') AND abs(e.amount - ?) <= 1
-      AND abs(julianday(coalesce(e.paid_date, e.date)) - julianday(?)) <= 3`).bind(r.amount, r.date).all()).results.filter((e) => !taken.has(e.id));
+      AND (abs(julianday(coalesce(e.paid_date, e.date)) - julianday(?)) <= 3
+        OR (substr(coalesce(e.import_ref, ''), 1, 6) = 'topay:' AND julianday(?) - julianday(e.date) BETWEEN -3 AND 45))`).bind(r.amount, r.date, r.date).all()).results.filter((e) => !taken.has(e.id));
     if (cands.length === 1) {
       const e = cands[0];
       // a cost made earlier from a Drive invoice takes the sheet's category, account and date (the sheet is the reference)
-      if (/"drive"/.test(e.inv_raw || '')) await db.prepare("UPDATE expenses SET category_id = ?, account_id = ?, status = 'paid', paid_date = ?, date = ?, updated_at = ? WHERE id = ?").bind(cat, acc, r.date, r.date, now, e.id).run();
+      // a bill from the "to pay" tab: the sheet row is its payment
+      if ((e.import_ref || '').startsWith('topay:')) await db.prepare("UPDATE expenses SET status = 'paid', paid_date = ?, account_id = ?, updated_at = ? WHERE id = ?").bind(r.date, acc, now, e.id).run();
+      else if (/"drive"/.test(e.inv_raw || '')) await db.prepare("UPDATE expenses SET category_id = ?, account_id = ?, status = 'paid', paid_date = ?, date = ?, updated_at = ? WHERE id = ?").bind(cat, acc, r.date, r.date, now, e.id).run();
       taken.add(e.id);
       await save(r, 'linked', { expense_id: e.id, detail: `Already recorded: #${e.id} “${e.name}” (${e.amount} TL, ${e.date}).` }); res.linked++; continue;
     }
