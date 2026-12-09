@@ -48,6 +48,11 @@ export default function Statement({ ctx }) {
   const [records, setRecords] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => { api('expenses').then((r) => setRecords(r.records || [])).catch((e) => setError(e.message)); }, []);
+  // salaries estimated from the timesheets that are not in the costs yet (finance only; ignored when not allowed)
+  const [est, setEst] = useState([]);
+  const [useEst, setUseEst] = useState(() => { try { return localStorage.getItem('mc-stmt-est') !== 'off'; } catch { return true; } });
+  useEffect(() => { api('salary-estimate?months=12').then((r) => setEst(r.months || [])).catch(() => setEst([])); }, []);
+  useEffect(() => { try { localStorage.setItem('mc-stmt-est', useEst ? 'on' : 'off'); } catch { /* private mode */ } }, [useEst]);
 
   const lastMonth = model.maxDate.slice(0, 7);
   const firstMonth = model.minDate.slice(0, 7);
@@ -70,7 +75,9 @@ export default function Statement({ ctx }) {
       daily.set(i.date, d);
     }
     for (const s of Object.values(sales)) { s.days = s.set.size; delete s.set; }
-    const fig = buildFigures({ sales, records, months, lastSalesDate: model.maxDate });
+    const estRecs = useEst ? est.filter((e) => e.extra > 0 && want.has(e.month)).map((e) => ({ id: 'est-' + e.month, name: 'Salaries estimated from hours (not recorded yet)', category: 'Salaries',
+      amount: e.extra, fees: 0, date: `${e.month}-${e.month === lastMonth ? model.maxDate.slice(8, 10) : '28'}`, status: 'scheduled', kind: 'regular', estimated: true })) : [];
+    const fig = buildFigures({ sales, records: [...records, ...estRecs], months, lastSalesDate: model.maxDate });
     // every calendar day of the period (closed days show 0)
     const days = [];
     const end = months[months.length - 1] === lastMonth ? model.maxDate : `${months[months.length - 1]}-31`;
@@ -80,9 +87,11 @@ export default function Statement({ ctx }) {
     const notes = [];
     if (firstExpense && firstExpense > months[0] + '-01') notes.push(ar ? `أول مصروف مسجّل (غير الإيجار) بتاريخ ${dayName(firstExpense, lang)}: الأيام قبله تظهر بمصاريف أقل من الحقيقة.` : `The first recorded expense (other than rent) is on ${dayName(firstExpense, lang)}: days before it show fewer costs than there really were.`);
     if (fig.rows.some((r) => r.partial)) notes.push(ar ? `${monthName(lastMonth, lang)} حتى ${dayName(model.maxDate, lang)} فقط (آخر بيانات من الكاشير).` : `${monthName(lastMonth, lang)} only up to ${dayName(model.maxDate, lang)} (the latest till data).`);
+    const estTotal = estRecs.reduce((t, r) => t + r.amount, 0);
+    if (estTotal) notes.push(ar ? `الرواتب تشمل ${tl(estTotal)} مقدّرة من ساعات العمل (لم تُسجَّل بعد؛ الوردية بدون تسجيل خروج = 8 ساعات).` : `Salaries include ${tl(estTotal)} estimated from the hours worked (not recorded yet; a shift with no clock-out counts as 8 hours).`);
     if (fig.tot.notCost) notes.push(ar ? `سداد القروض (${tl(fig.tot.notCost)}) ليس مصروفاً ولم يُحسب.` : `Loan repayments (${tl(fig.tot.notCost)}) are not costs and are not counted.`);
     return { ...fig, days, notes, text: explain(fig, lang, { notes }) };
-  }, [records, months, invoices, lang]);
+  }, [records, months, invoices, lang, est, useEst]);
 
   function printPdf(mode = 'all') {
     setPrintMode(mode);
@@ -159,7 +168,8 @@ export default function Statement({ ctx }) {
 
       <div className="card long">
         <div className="card-head"><div><h2>{t('daily')}</h2></div>
-          <label className="check-inline no-print"><input type="checkbox" checked={showDays} onChange={(e) => setShowDays(e.target.checked)} /> {t('showDays')}</label></div>
+          <label className="check-inline no-print"><input type="checkbox" checked={showDays} onChange={(e) => setShowDays(e.target.checked)} /> {t('showDays')}</label>
+          {est.length > 0 && <label className="check-inline no-print"><input type="checkbox" checked={useEst} onChange={(e) => setUseEst(e.target.checked)} /> {ar ? 'إضافة الرواتب المقدّرة من ساعات العمل' : 'Add salaries estimated from hours'}</label>}</div>
         <BarLineChart height={220} barLabel={t('sales')} lines={[{ key: 'line', label: t('avg7'), color: 'var(--series-7)' }]}
           data={days.map((d) => ({ key: d.date, label: `${Number(d.date.slice(8))}/${Number(d.date.slice(5, 7))}`, value: d.sales, line: d.avg7, title: dayName(d.date, lang),
             rows: [[t('sales'), tl(d.sales)], [t('orders'), String(d.orders)], [t('avg7'), tl(d.avg7)]] }))} />

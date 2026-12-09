@@ -147,13 +147,28 @@ export async function handleTeam({ head, sub, request, env, me, h, notify }) {
       const exists = await db.prepare('SELECT month FROM payroll WHERE month = ?').bind(b.month).first();
       if (exists) h.fail(400, 'This month is already closed. Reopen it first (owner).');
       await db.prepare('INSERT INTO payroll (month, data, closed_by, closed_at) VALUES (?, ?, ?, ?)').bind(b.month, JSON.stringify(b.rows).slice(0, 500000), me.id, h.nowIso()).run();
-      await h.audit(db, me, 'payroll.close', { month: b.month, people: b.rows.length });
-      return h.json({ ok: true });
+      // what is still owed to each person becomes a salary bill (to pay); reopening the month removes the unpaid ones
+      const cat = await db.prepare("SELECT id FROM categories WHERE active = 1 AND name LIKE 'Salar%' ORDER BY id LIMIT 1").first();
+      const [y, mo] = b.month.split('-').map(Number);
+      const last = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10);
+      let bills = 0;
+      if (cat) for (const r of b.rows) {
+        const owed = Math.round((Number(r.balance) || 0) * 100) / 100;
+        const uid = Number(r.p?.id) || null;
+        if (!(owed > 0.5) || !uid) continue;
+        await db.prepare(`INSERT INTO expenses (name, category_id, amount, date, status, due_date, employee, employee_user_id, reason, kind, import_ref, created_at, user_id, currency)
+          VALUES (?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, 'regular', ?, ?, ?, 'TRY')`).bind(`Salary ${b.month} · ${h.str(r.name, 80)}`, cat.id, owed, last, last, h.str(r.name, 80), uid,
+          `Payroll ${b.month} closed: ${Math.round((Number(r.hours) || 0) * 10) / 10} h, gross ${Number(r.gross) || 0} TL, already paid/advanced ${(Number(r.paid) || 0) + (Number(r.advances) || 0)} TL`, `payroll:${b.month}:${uid}`, h.nowIso(), me.id).run();
+        bills++;
+      }
+      await h.audit(db, me, 'payroll.close', { month: b.month, people: b.rows.length, bills });
+      return h.json({ ok: true, bills });
     }
     if (request.method === 'DELETE') {
       if (!h.isOwner(me)) h.fail(403, 'Only the owner can reopen a closed month.');
       if (!h.isMonth(month)) h.fail(400, 'Choose a month.');
       await db.prepare('DELETE FROM payroll WHERE month = ?').bind(month).run();
+      await db.prepare("UPDATE expenses SET deleted = 1, updated_at = ? WHERE deleted = 0 AND status <> 'paid' AND substr(coalesce(import_ref, ''), 1, 8) = 'payroll:' AND substr(import_ref, 9, 7) = ?").bind(h.nowIso(), month).run();
       await h.audit(db, me, 'payroll.reopen', { month });
       return h.json({ ok: true });
     }

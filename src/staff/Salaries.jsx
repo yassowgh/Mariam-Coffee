@@ -4,6 +4,7 @@ import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money, money2, monthLabel } from '../format.js';
 
 const STALE_H = 16;
+const ASSUMED_H = 8; // hours counted for a shift with no clock-out
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i').trim();
 
 /** Which staff member a payment belongs to: the linked account, else the full name, else a unique first name. */
@@ -48,7 +49,8 @@ export default function Salaries({ user }) {
       if (!p) continue;
       const r = row(p);
       r.records.push(a);
-      if (a.out_at) { r.hours += (Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000; r.days.add(toLocal(a.in_at).date); } else if (now - Date.parse(a.in_at) > STALE_H * 3600000) r.missing++;
+      // no clock-out (forgotten): counted as an 8-hour shift
+      if (a.out_at) { r.hours += (Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000; r.days.add(toLocal(a.in_at).date); } else if (now - Date.parse(a.in_at) > STALE_H * 3600000) { r.missing++; r.hours += ASSUMED_H; r.days.add(toLocal(a.in_at).date); }
     }
     for (const s of data.shifts) { const p = people.find((x) => x.id === s.user_id); if (p) row(p).schedH += shiftHours(s); }
     const others = new Map();
@@ -90,7 +92,7 @@ export default function Salaries({ user }) {
     { key: 'dayCount', label: 'Days', align: 'r', fmt: int, total: 'sum' },
     { key: 'schedH', label: 'Scheduled', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.schedH.toFixed(2) },
     { key: 'hours', label: 'Worked', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.hours.toFixed(2) },
-    { key: 'missing', label: 'No clock-out', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
+    { key: 'missing', label: 'No clock-out (8 h each)', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
     ...money_([{ key: 'gross', label: 'Salary earned', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.gross == null ? '' : r.gross.toFixed(2)) },
     { key: 'advances', label: 'Advances', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.advances.toFixed(2) },
     { key: 'paid', label: 'Salary paid', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.paid.toFixed(2) },
@@ -110,8 +112,8 @@ export default function Salaries({ user }) {
     records: r.records.map((a) => ({ in_at: a.in_at, out_at: a.out_at, edited_by: a.edited_by })),
     payments: r.payments.map((x) => ({ id: x.id, date: x.date, name: x.name, kind: x.kind, status: x.status, due_date: x.due_date, amount: x.amount, fees: x.fees })) });
   async function closeMonth() {
-    if (!confirm(`Close the payroll of ${monthLabel(month)}? The figures are kept exactly as they are now. Only the owner can reopen it.`)) return;
-    try { await api('payroll', { method: 'POST', body: { month, rows: result.list.map(plain) } }); loadClosed(); setPmsg({ ok: true, text: `${monthLabel(month)} is closed.` }); } catch (e) { setPmsg({ ok: false, text: e.message }); }
+    if (!confirm(`Close the payroll of ${monthLabel(month)}? The figures are kept exactly as they are now, and what is still owed to each person becomes a salary bill in Money → To pay. Only the owner can reopen it (that removes the unpaid bills again).`)) return;
+    try { const r = await api('payroll', { method: 'POST', body: { month, rows: result.list.map(plain) } }); loadClosed(); setPmsg({ ok: true, text: `${monthLabel(month)} is closed.${r.bills ? ` ${r.bills} salary bills added to To pay.` : ''}` }); } catch (e) { setPmsg({ ok: false, text: e.message }); }
   }
   async function reopen() {
     if (!confirm(`Reopen ${monthLabel(month)}? The figures will follow the timesheets and Accounting again.`)) return;
@@ -153,7 +155,7 @@ export default function Salaries({ user }) {
                 <thead><tr><th>Date</th><th>In</th><th>Out</th><th className="r">Hours</th></tr></thead>
                 <tbody>{[...detail.records].sort((a, b) => (a.in_at < b.in_at ? -1 : 1)).map((a) => (
                   <tr key={a.in_at}><td>{longDate(toLocal(a.in_at).date)}</td><td>{toLocal(a.in_at).time}</td><td>{a.out_at ? toLocal(a.out_at).time : <span className="down">missing</span>}</td>
-                    <td className="r num">{a.out_at ? hoursFmt((Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000) : '–'}{a.edited_by ? ' ✎' : ''}</td></tr>))}</tbody>
+                    <td className="r num">{a.out_at ? hoursFmt((Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000) : Date.now() - Date.parse(a.in_at) > STALE_H * 3600000 ? `${ASSUMED_H}h (assumed)` : '–'}{a.edited_by ? ' ✎' : ''}</td></tr>))}</tbody>
               </table></div>
             ) : <p className="muted">No clock-ins this month.</p>}
           </div>
