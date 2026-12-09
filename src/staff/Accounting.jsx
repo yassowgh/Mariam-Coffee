@@ -338,6 +338,9 @@ export function MarkPaid({ ctx, record, onClose }) {
   const [acc, setAcc] = useState('');
   const [date, setDate] = useState(ctx.today);
   const [err, setErr] = useState('');
+  const box = useRef(null);
+  // the form opens above the list: bring it into view (the button pressed may be far down the page)
+  useEffect(() => { box.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, [record.id]);
   async function save() {
     try {
       await api('expenses/' + record.id, { method: 'PATCH', body: { status: 'paid', account_id: acc ? Number(acc) : null, paid_date: date } });
@@ -345,7 +348,7 @@ export function MarkPaid({ ctx, record, onClose }) {
     } catch (e) { setErr(e.message); }
   }
   return (
-    <div className="card" style={{ borderColor: 'var(--good)' }}>
+    <div className="card" ref={box} style={{ borderColor: 'var(--good)' }}>
       <div className="card-head"><div><h2>Mark as paid: {record.name}</h2><p>{money2(total(record))}{record.due_date ? ` · was due ${longDate(record.due_date)}` : ''}</p></div>
         <button className="btn small ghost" onClick={onClose}>Cancel</button></div>
       <div className="table-tools" style={{ marginBottom: 0 }}>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api, hasRole } from '../lib/api.js';
 import { longDate, money2 } from '../format.js';
 
@@ -47,20 +47,20 @@ export default function ToPay({ user }) {
 
       <div className="kpis">{groups.map(([l, list]) => <div key={l} className="card kpi"><div className="label">{l}</div><div className="value" style={l === 'Late' && list.length ? { color: 'var(--bad-text)' } : null}>{money2(sum(list))}</div><div className="muted" style={{ fontSize: 12.5 }}>{list.length} bill{list.length === 1 ? '' : 's'}</div></div>)}</div>
 
-      {pay && <PayForm bill={pay} accounts={d.accounts} today={d.today} onClose={() => setPay(null)} onDone={(t) => { setPay(null); setMsg({ ok: true, text: t }); load(); }} />}
-
       {groups.map(([l, list]) => list.length > 0 && (
         <div key={l} className="card stack">
           <h3 style={{ margin: 0 }}>{l} · {money2(sum(list))}</h3>
           <div className="table-wrap"><table>
             <thead><tr><th>Due</th><th>What</th><th>Category</th><th>Pay from</th><th className="r">Amount</th><th>From</th><th /></tr></thead>
-            <tbody>{list.map((b) => <tr key={b.id}>
+            <tbody>{list.map((b) => <Fragment key={b.id}><tr>
               <td style={due(b) < d.today ? { color: 'var(--bad-text)' } : null}>{longDate(due(b))}</td>
               <td dir={dir(b.name)} style={{ maxWidth: 280, whiteSpace: 'normal' }}>{b.name}{b.reason && <div className="faint" style={{ fontSize: 12 }} dir="auto">{b.reason}</div>}</td>
               <td>{b.category || '–'}</td><td>{b.account || '–'}</td><td className="r num">{money2(b.amount)}</td>
               <td>{(b.import_ref || '').startsWith('topay:') ? <span className="pill">sheet</span> : <span className="pill">site</span>}</td>
-              <td><button className="btn small" onClick={() => setPay(b)}>Mark paid</button></td>
-            </tr>)}</tbody>
+              <td><button className="btn small" aria-expanded={pay?.id === b.id} onClick={() => setPay(pay?.id === b.id ? null : b)}>{pay?.id === b.id ? 'Close' : 'Mark paid'}</button></td>
+            </tr>
+            {pay?.id === b.id && <tr><td colSpan={7}><PayForm bill={b} accounts={d.accounts} today={d.today} onClose={() => setPay(null)} onDone={(t) => { setPay(null); setMsg({ ok: true, text: t }); load(); window.scrollTo(0, 0); }} /></td></tr>}
+            </Fragment>)}</tbody>
           </table></div>
         </div>
       ))}
@@ -83,18 +83,18 @@ export default function ToPay({ user }) {
 }
 
 function PayForm({ bill, accounts, today, onClose, onDone }) {
-  const [acc, setAcc] = useState('');
+  const [acc, setAcc] = useState(() => String(accounts.find((a) => a.name === bill.account)?.id || '')); // the planned account
   const [date, setDate] = useState(today);
   const [err, setErr] = useState('');
   return (
-    <form className="card" onSubmit={async (e) => { e.preventDefault(); try { await api('topay/pay/' + bill.id, { method: 'POST', body: { account_id: acc, date } }); onDone(`“${bill.name}” marked paid.`); } catch (x) { setErr(x.message); } }}>
-      <div className="card-head"><h2>Mark paid · {bill.name} ({money2(bill.amount)})</h2><button type="button" className="btn ghost" onClick={onClose}>Close</button></div>
+    <form className="stack" style={{ gap: 8, padding: '6px 0' }} onSubmit={async (e) => { e.preventDefault(); try { await api('topay/pay/' + bill.id, { method: 'POST', body: { account_id: acc, date } }); onDone(`“${bill.name}” marked paid.`); } catch (x) { setErr(x.message); } }}>
+      <b>Mark paid · {bill.name} ({money2(bill.amount)})</b>
       <div className="form-grid">
         <label className="field"><span>Paid from</span><select value={acc} onChange={(e) => setAcc(e.target.value)} required><option value="">Choose…</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
         <label className="field"><span>Payment date</span><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
       </div>
       <p className="muted" style={{ fontSize: 12.5 }}>For a bill from the sheet, you can also write DONE in its row: the next sync marks it paid.</p>
-      <button className="btn primary">Mark paid</button>
+      <div style={{ display: 'flex', gap: 6 }}><button className="btn primary">Confirm payment</button><button type="button" className="btn ghost" onClick={onClose}>Cancel</button></div>
       {err && <div className="banner bad" style={{ marginTop: 8 }}><span>{err}</span></div>}
     </form>
   );
