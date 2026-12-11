@@ -652,3 +652,6 @@ tr.inv-cat td { background: var(--surface-2); font-weight: 650; font-size: 13px;
 .tt-bar .tt-select { flex: 0 1 auto; max-width: 220px; }
 .tt-bar .tt-count { font-size: 12.5px; }
 tr[data-tt-hide] { display: none; }
+
+.pl-pick { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; font: inherit; }
+@media print { .pl-pick { text-decoration: none; } }

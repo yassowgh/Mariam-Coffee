@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api.js';
 import { BarLineChart } from '../components/charts.jsx';
 import AskAI from '../components/AskAI.jsx';
-import { FIXED, GROUPS, addMonths, monthsBetween } from '../lib/finGroups.js';
+import { FIXED, GROUPS, addMonths, groupOf, monthsBetween } from '../lib/finGroups.js';
 import { GROUP_NOTES, aiContext, buildFigures, dayName, explain, monthName, monthShort, pc, tl } from '../lib/finReport.js';
 import { addDays } from '../lib/aggregate.js';
 
@@ -58,6 +58,7 @@ export default function Statement({ ctx }) {
   const firstMonth = model.minDate.slice(0, 7);
   const [range, setRange] = useState(() => ({ from: addMonths(lastMonth, -5) < firstMonth ? firstMonth : addMonths(lastMonth, -5), to: lastMonth }));
   const [showDays, setShowDays] = useState(false);
+  const [pick, setPick] = useState(null); // a clicked cost figure: { kind: 'group' | 'fixed', key, label, month }
   const [printMode, setPrintMode] = useState('all');
   const allMonths = useMemo(() => monthsBetween(firstMonth, lastMonth), [firstMonth, lastMonth]);
   const months = useMemo(() => monthsBetween(range.from, range.to), [range]);
@@ -90,7 +91,7 @@ export default function Statement({ ctx }) {
     const estTotal = estRecs.reduce((t, r) => t + r.amount, 0);
     if (estTotal) notes.push(ar ? `الرواتب تشمل ${tl(estTotal)} مقدّرة من ساعات العمل (لم تُسجَّل بعد؛ الوردية بدون تسجيل خروج = 8 ساعات).` : `Salaries include ${tl(estTotal)} estimated from the hours worked (not recorded yet; a shift with no clock-out counts as 8 hours).`);
     if (fig.tot.notCost) notes.push(ar ? `سداد القروض (${tl(fig.tot.notCost)}) ليس مصروفاً ولم يُحسب.` : `Loan repayments (${tl(fig.tot.notCost)}) are not costs and are not counted.`);
-    return { ...fig, days, notes, text: explain(fig, lang, { notes }) };
+    return { ...fig, days, notes, text: explain(fig, lang, { notes }), allRecs: [...records, ...estRecs] };
   }, [records, months, invoices, lang, est, useEst]);
 
   function printPdf(mode = 'all') {
@@ -192,13 +193,15 @@ export default function Statement({ ctx }) {
             <PlRow label={t('sales')} rows={rows} get={(r) => r.sales} total={tot.sales} />
             <PlRow label={'− ' + t('vat')} rows={rows} get={(r) => -r.vat} total={-tot.vat} cls="sub" />
             <PlRow label={t('salesEx')} rows={rows} get={(r) => r.salesEx} total={tot.salesEx} cls="head" />
-            {GROUPS.filter((g) => g.key !== 'oneoff').map((g) => <PlRow key={g.key} label={'− ' + g[lang]} rows={rows} get={(r) => -r.costs.groups[g.key]} total={-tot.groups[g.key]} cls="sub" />)}
+            {GROUPS.filter((g) => g.key !== 'oneoff').map((g) => <PlRow key={g.key} label={'− ' + g[lang]} rows={rows} get={(r) => -r.costs.groups[g.key]} total={-tot.groups[g.key]} cls="sub" onPick={(m) => setPick({ kind: 'group', key: g.key, label: g[lang], month: m })} />)}
             <PlRow label={t('opProfit')} rows={rows} get={(r) => r.opProfit} total={tot.opProfit} cls="sum" />
-            <PlRow label={'− ' + t('oneoff')} rows={rows} get={(r) => -r.costs.groups.oneoff} total={-tot.groups.oneoff} cls="sub" />
+            <PlRow label={'− ' + t('oneoff')} rows={rows} get={(r) => -r.costs.groups.oneoff} total={-tot.groups.oneoff} cls="sub" onPick={(m) => setPick({ kind: 'group', key: 'oneoff', label: t('oneoff'), month: m })} />
             <PlRow label={t('net')} rows={rows} get={(r) => r.net} total={tot.net} cls="sum" />
             <tr><td>{ar ? 'هامش الربح' : 'Net margin'}</td>{rows.map((r) => <td key={r.m}>{r.salesEx ? pc(r.net / r.salesEx) : '–'}</td>)}<td>{tot.salesEx ? pc(tot.net / tot.salesEx) : '–'}</td></tr>
           </tbody>
         </table></div>
+        <p className="muted no-print" style={{ fontSize: 12.5, margin: '6px 0 0' }}>{ar ? 'اضغط على أي رقم من المصاريف لرؤية تفاصيله سطراً سطراً.' : 'Click any cost figure to see the records behind it, line by line.'}</p>
+        {pick && <CostLines pick={pick} records={data.allRecs} months={months} lang={lang} onClose={() => setPick(null)} />}
       </div>
 
       <div className="card">
@@ -209,7 +212,7 @@ export default function Statement({ ctx }) {
         <div className="table-wrap"><table className="pl">
           <thead><tr><th />{rows.map((r) => <th key={r.m}>{label(r.m)}</th>)}<th>{t('total')}</th></tr></thead>
           <tbody>
-            {FIXED.map((f) => <PlRow key={f.key} label={f[lang]} rows={rows} get={(r) => r.costs.fixed[f.key]} total={tot.fixed[f.key]} />)}
+            {FIXED.map((f) => <PlRow key={f.key} label={f[lang]} rows={rows} get={(r) => r.costs.fixed[f.key]} total={tot.fixed[f.key]} onPick={(m) => setPick({ kind: 'fixed', key: f.key, label: f[lang], month: m })} />)}
             <PlRow label={t('total')} rows={rows} get={(r) => r.costs.groups.fixed} total={tot.groups.fixed} cls="sum" />
           </tbody>
         </table></div>
@@ -225,7 +228,7 @@ export default function Statement({ ctx }) {
         <div className="table-wrap" style={{ marginTop: 12 }}><table className="pl">
           <thead><tr><th />{rows.map((r) => <th key={r.m}>{label(r.m)}</th>)}<th>{t('total')}</th></tr></thead>
           <tbody>
-            {GROUPS.map((g) => <PlRow key={g.key} label={g[lang]} rows={rows} get={(r) => r.costs.groups[g.key]} total={tot.groups[g.key]} />)}
+            {GROUPS.map((g) => <PlRow key={g.key} label={g[lang]} rows={rows} get={(r) => r.costs.groups[g.key]} total={tot.groups[g.key]} onPick={(m) => setPick({ kind: 'group', key: g.key, label: g[lang], month: m })} />)}
             <PlRow label={t('total')} rows={rows} get={(r) => r.costs.total} total={tot.costs} cls="sum" />
           </tbody>
         </table></div>
@@ -256,8 +259,48 @@ export default function Statement({ ctx }) {
 function Kpi({ label, value, sub, bad }) {
   return <div className="card kpi"><div className="label">{label}</div><div className={'value' + (bad ? ' down' : '')}>{value}</div>{sub && <div className="sub">{sub}</div>}</div>;
 }
-function PlRow({ label, rows, get, total, cls = '' }) {
-  return <tr className={cls}><td>{label}</td>{rows.map((r) => { const v = get(r); return <td key={r.m} className={v < 0 && /sum/.test(cls) ? 'neg' : ''}>{v ? tl(v) : '–'}</td>; })}<td className={total < 0 && /sum/.test(cls) ? 'neg' : ''}>{total ? tl(total) : '–'}</td></tr>;
+function PlRow({ label, rows, get, total, cls = '', onPick }) {
+  // with onPick, a figure can be clicked to see the records behind it
+  const cell = (v, m) => (v && onPick ? <button type="button" className="linklike pl-pick" onClick={() => onPick(m)} title="See the records">{tl(v)}</button> : v ? tl(v) : '–');
+  return <tr className={cls}><td>{onPick ? <button type="button" className="linklike pl-pick" onClick={() => onPick(null)}>{label}</button> : label}</td>{rows.map((r) => { const v = get(r); return <td key={r.m} className={v < 0 && /sum/.test(cls) ? 'neg' : ''}>{cell(v, r.m)}</td>; })}<td className={total < 0 && /sum/.test(cls) ? 'neg' : ''}>{cell(total, null)}</td></tr>;
+}
+
+/** The records behind a cost figure of the statement (a group or a fixed-cost line, one month or the whole period). */
+function CostLines({ pick, records, months, lang, onClose }) {
+  const ar = lang === 'ar';
+  const want = new Set(pick.month ? [pick.month] : months);
+  const list = records.filter((r) => {
+    if (!want.has((r.date || '').slice(0, 7))) return false;
+    const g = groupOf(r);
+    return g && (pick.kind === 'group' ? g.group === pick.key : g.group === 'fixed' && g.sub === pick.key);
+  }).map((r) => ({ ...r, total: (Number(r.amount) || 0) + (Number(r.fees) || 0) })).sort((a, b) => b.total - a.total);
+  const sum = list.reduce((t, r) => t + r.total, 0);
+  const cats = new Map();
+  for (const r of list) cats.set(r.category || '–', (cats.get(r.category || '–') || 0) + r.total);
+  const base = import.meta.env.BASE_URL;
+  return (
+    <div className="stack" style={{ marginTop: 12, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', alignItems: 'baseline' }}>
+        <b>{pick.label} · {pick.month ? monthName(pick.month, lang) : (ar ? 'كل الفترة' : 'whole period')} · {tl(sum)} ({list.length} {ar ? 'سجل' : list.length === 1 ? 'record' : 'records'})</b>
+        <button type="button" className="btn small ghost no-print" onClick={onClose}>{ar ? 'إغلاق' : 'Close'}</button>
+      </div>
+      {cats.size > 1 && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{[...cats].sort((a, b) => b[1] - a[1]).map(([c, v]) => <span key={c} className="pill">{c}: {tl(v)}</span>)}</div>}
+      <div className="table-wrap"><table>
+        <thead><tr><th>{ar ? 'التاريخ' : 'Date'}</th><th>{ar ? 'البيان' : 'What'}</th><th>{ar ? 'التصنيف' : 'Category'}</th><th>{ar ? 'الحالة' : 'Status'}</th><th>{ar ? 'الحساب' : 'Paid from'}</th><th className="r">{ar ? 'المبلغ' : 'Amount'}</th><th>{ar ? 'الإيصال' : 'Receipt'}</th></tr></thead>
+        <tbody>{list.map((r) => (
+          <tr key={r.id}>
+            <td>{r.date}</td>
+            <td dir="auto" style={{ maxWidth: 320, whiteSpace: 'normal' }}>{r.name}{r.estimated && <span className="pill warn" style={{ marginInlineStart: 6 }}>{ar ? 'تقدير' : 'estimate'}</span>}{r.reason && <div className="muted" style={{ fontSize: 12 }} dir="auto">{r.reason}</div>}</td>
+            <td>{r.category}</td>
+            <td>{r.status === 'paid' ? (ar ? 'مدفوع' : 'paid') : (ar ? 'غير مدفوع' : 'to pay')}</td>
+            <td>{r.account || '–'}</td>
+            <td className="r num">{tl(r.total)}</td>
+            <td>{r.receipt ? <a href={`${base}api/receipts/${r.receipt}`} target="_blank" rel="noreferrer">{ar ? 'صورة' : 'Photo'}</a> : r.doc ? <a href={r.doc.link || `${base}api/drive-invoices/file/${r.doc.file_id}`} target="_blank" rel="noreferrer">📄</a> : '–'}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+    </div>
+  );
 }
 export function ShareBars({ items }) {
   const all = items.reduce((t, i) => t + Math.max(0, i.value), 0) || 1;
