@@ -297,6 +297,7 @@ function Recipes({ stock, onDone }) {
   const [only, setOnly] = useState('sold');
   const [open, setOpen] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [upload, setUpload] = useState(false);
   const load = () => api('inventory-recipes').then(setData).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []);
   const byId = useMemo(() => new Map(stock.map((x) => [x.id, x])), [stock]);
@@ -315,15 +316,19 @@ function Recipes({ stock, onDone }) {
     <div className="card">
       <div className="card-head">
         <div><h2>Recipes</h2><p>What one sold item takes off the stock. Stock goes down automatically after each till upload (sales from {longDate(data.since)}){data.lastRun ? `; last update ${new Date(data.lastRun).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}. Items marked <span className="pill warn">draft</span> are my first guess: please check them.</p></div>
-        <button className="btn" onClick={sync} disabled={busy}>{busy ? 'Updating…' : 'Update from sales now'}</button>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button className="btn" onClick={() => setUpload(!upload)}>{upload ? 'Close the upload' : '⬆ Upload recipes (Excel / CSV)'}</button>
+          <button className="btn" onClick={sync} disabled={busy}>{busy ? 'Updating…' : 'Update from sales now'}</button>
+        </div>
       </div>
+      {upload && <RecipeUpload data={data} stock={stock} onDone={(t) => { load(); onDone(t); }} />}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
         <input className="inv-search" style={{ margin: 0 }} type="search" placeholder="Find a menu item…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a menu item" />
         <div className="seg" role="group" aria-label="Show">
           {[['sold', 'Sold or with recipe'], ['draft', 'Drafts to check'], ['none', 'No recipe'], ['all', 'All']].map(([k, l]) => <button key={k} aria-pressed={only === k} onClick={() => setOnly(k)}>{l}</button>)}
         </div>
       </div>
-      <div className="table-wrap"><table>
+      <div className="table-wrap" data-no-tools=""><table>
         <thead><tr><th>Menu item</th><th className="r">Sold, 30 days</th><th>Takes off the stock (per item sold)</th><th /></tr></thead>
         <tbody>{list.map((x) => (
           <Fragment key={x.pos_item}>
@@ -417,6 +422,142 @@ export function LowStockBanner() {
       <b>Running out</b>
       {out.length > 0 && <div style={{ marginTop: 4 }}>Out of stock: {out.map((x) => x.name).join(', ')}</div>}
       {few.length > 0 && <div style={{ marginTop: 4 }}>Low: {few.map((x) => `${x.name} (${n2(x.qty)} ${x.unit})`).join(', ')}</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- recipes from a file
+// One row per ingredient: menu item (name or till number), stock item, quantity, and optionally the unit.
+// Units g/kg and ml/L are converted to the unit the recipe uses. Recipes in the file replace those menu items' recipes;
+// "Undo" puts the previous recipes back.
+const foldName = (s) => String(s ?? '').toLocaleLowerCase('tr').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u200b-\u200f]/g, '').replace(/ı/g, 'i').replace(/\s+/g, ' ').trim();
+const COLS = {
+  item: /^(menu ?item|item|product|drink|name|menu|الصنف|المنتج|المشروب|ürün)$/i,
+  no: /^(till ?no\.?|pos ?(item|no\.?)|item ?no\.?|no\.?|#|رقم|kod)$/i,
+  ing: /^(ingredient|stock ?item|material|component|المكون|المادة|malzeme)$/i,
+  qty: /^(qty|quantity|amount|uses|الكمية|miktar)$/i,
+  unit: /^(unit|الوحدة|birim)$/i,
+};
+const UNIT_TO = { g: ['g', 1], gr: ['g', 1], gram: ['g', 1], grams: ['g', 1], kg: ['g', 1000], ml: ['ml', 1], l: ['ml', 1000], lt: ['ml', 1000], litre: ['ml', 1000], liter: ['ml', 1000], cl: ['ml', 10] };
+
+function convertQty(qty, fileUnit, it) {
+  const want = String(it.use_unit || it.unit || '').toLowerCase();
+  const u = String(fileUnit || '').toLowerCase().replace(/\.$/, '').trim();
+  if (!u || u === want || u.replace(/s$/, '') === want.replace(/s$/, '')) return { qty };
+  const a = UNIT_TO[u], b = UNIT_TO[want];
+  if (a && b && a[0] === b[0]) return { qty: qty * a[1] / b[1] };
+  return { qty, problem: `unit “${fileUnit}” is not ${want}` };
+}
+
+function RecipeUpload({ data, stock, onDone }) {
+  const [plan, setPlan] = useState(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [undo, setUndo] = useState(null);
+  const useUnit = (it) => it?.use_unit || it?.unit || '';
+
+  function template() {
+    const byId = new Map(stock.map((x) => [x.id, x]));
+    const rows = [['Menu item', 'Till no.', 'Ingredient', 'Quantity', 'Unit']];
+    for (const x of data.items) for (const l of x.lines) { const it = byId.get(l.inv_item); if (it) rows.push([x.name, x.pos_item, it.name, l.qty, useUnit(it)]); }
+    if (rows.length === 1) rows.push(['Cappuccino', 6, 'Milk', 150, 'ml'], ['Cappuccino', 6, 'Coffee beans', 18, 'g']);
+    const csv = '\ufeff' + rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'recipes.csv'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  async function read(file) {
+    setErr(''); setPlan(null); setUndo(null);
+    try {
+      const XLSX = await import('xlsx');
+      const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const grid = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: true });
+      const hi = grid.findIndex((r) => r.some((c) => COLS.ing.test(String(c).trim())) && r.some((c) => COLS.qty.test(String(c).trim())));
+      if (hi < 0) throw new Error('The file needs a header row with at least “Ingredient” and “Quantity” columns, and “Menu item” (or “Till no.”). Download the template to see the layout.');
+      const head = grid[hi].map((c) => String(c).trim());
+      const col = Object.fromEntries(Object.entries(COLS).map(([k, re]) => [k, head.findIndex((h) => re.test(h))]));
+      if (col.item < 0 && col.no < 0) throw new Error('No “Menu item” or “Till no.” column found.');
+      const menuByNo = new Map(data.items.map((x) => [String(x.pos_item), x]));
+      const menuByName = new Map(data.items.map((x) => [foldName(x.name), x]));
+      const stockByName = new Map(stock.map((x) => [foldName(x.name), x]));
+      const findStock = (name) => {
+        const f = foldName(name);
+        if (stockByName.has(f)) return stockByName.get(f);
+        const hits = stock.filter((x) => foldName(x.name).includes(f) || f.includes(foldName(x.name)));
+        return hits.length === 1 ? hits[0] : null;
+      };
+      const groups = new Map();
+      let lastItem = '', lastNo = '';
+      for (const r of grid.slice(hi + 1)) {
+        const name = String(col.item >= 0 ? r[col.item] : '').trim() || (String(col.no >= 0 ? r[col.no] : '').trim() ? '' : lastItem);
+        const no = String(col.no >= 0 ? r[col.no] : '').trim() || (name === lastItem ? lastNo : '');
+        const ing = String(r[col.ing] ?? '').trim();
+        const qty = Number(String(r[col.qty] ?? '').replace(',', '.'));
+        if (!ing && !name && !no) continue;
+        lastItem = name; lastNo = no;
+        const menu = (no && menuByNo.get(no.replace(/\.0+$/, ''))) || (name && menuByName.get(foldName(name))) || null;
+        const key = menu ? String(menu.pos_item) : `?${name || no}`;
+        const g = groups.get(key) || { key, menu, label: name || `#${no}`, lines: [], problems: [] };
+        if (!ing) { groups.set(key, g); continue; }
+        const it = findStock(ing);
+        if (!it) g.lines.push({ ing, qty, problem: 'stock item not found' });
+        else if (!(qty > 0)) g.lines.push({ ing, it, qty, problem: 'no quantity' });
+        else { const c = convertQty(qty, col.unit >= 0 ? r[col.unit] : '', it); g.lines.push({ ing, it, qty: Math.round(c.qty * 1000) / 1000, problem: c.problem }); }
+        groups.set(key, g);
+      }
+      setPlan([...groups.values()].map((g) => ({ ...g, ok: !!g.menu && g.lines.length > 0 && g.lines.every((l) => !l.problem), on: !!g.menu && g.lines.length > 0 && g.lines.every((l) => !l.problem) })));
+    } catch (e) { setErr(e.message); }
+  }
+
+  async function save() {
+    setBusy(true); setErr('');
+    const chosen = plan.filter((g) => g.on && g.ok);
+    const before = chosen.map((g) => ({ pos_item: g.menu.pos_item, lines: g.menu.lines.map((l) => ({ inv_item: l.inv_item, qty: l.qty })) }));
+    try {
+      for (const g of chosen) await api('inventory-recipes', { method: 'PUT', body: { pos_item: g.menu.pos_item, lines: g.lines.map((l) => ({ inv_item: l.it.id, qty: l.qty })) } });
+      setUndo(before); setPlan(null);
+      onDone(`${chosen.length} recipe${chosen.length === 1 ? '' : 's'} saved from the file.`);
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  }
+  async function revert() {
+    setBusy(true);
+    try { for (const r of undo) await api('inventory-recipes', { method: 'PUT', body: r }); setUndo(null); onDone('Upload undone: the previous recipes are back.'); } catch (e) { setErr(e.message); }
+    setBusy(false);
+  }
+
+  const ready = plan ? plan.filter((g) => g.on && g.ok).length : 0;
+  return (
+    <div className="recipe-edit stack" style={{ marginBottom: 10 }}>
+      <p style={{ margin: 0 }}><b>Upload recipes</b> from Excel (.xlsx, .xls) or CSV: one row per ingredient, with the columns <b>Menu item</b> (or <b>Till no.</b>), <b>Ingredient</b> (a stock item’s name), <b>Quantity</b> and optionally <b>Unit</b> (g/kg and ml/L are converted). A recipe in the file replaces that menu item’s recipe.</p>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <input type="file" accept=".xlsx,.xls,.csv,text/csv" onChange={(e) => e.target.files?.[0] && read(e.target.files[0])} />
+        <button className="btn small ghost" onClick={template}>Download the template (with the current recipes)</button>
+        {undo && <button className="btn small" disabled={busy} onClick={revert}>↶ Undo the upload</button>}
+      </div>
+      {err && <div className="banner bad"><span>{err}</span></div>}
+      {plan && (
+        <>
+          <div className="table-wrap" data-no-tools=""><table>
+            <thead><tr><th /><th>Menu item in the file</th><th>Matched to</th><th>Ingredients</th></tr></thead>
+            <tbody>{plan.map((g, i) => (
+              <tr key={g.key}>
+                <td><input type="checkbox" disabled={!g.ok} checked={g.on && g.ok} onChange={(e) => setPlan(plan.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x)))} aria-label="Save this recipe" /></td>
+                <td>{g.label}</td>
+                <td>{g.menu ? <>{g.menu.name} <small className="muted">#{g.menu.pos_item}</small>{g.menu.lines.length ? <span className="pill warn" style={{ marginInlineStart: 6 }}>replaces the recipe</span> : null}</> : <span style={{ color: 'var(--bad-text)' }}>not found on the menu</span>}</td>
+                <td>{g.lines.map((l, k) => <span key={k} className={'pill' + (l.problem ? ' bad' : '')} style={{ marginInlineEnd: 4 }} title={l.problem || ''}>{l.it ? l.it.name : l.ing}: {n2(l.qty)} {l.it ? useUnit(l.it) : ''}{l.problem ? ` · ${l.problem}` : ''}</span>)}{!g.lines.length && <span className="muted">no ingredients</span>}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <button className="btn primary" disabled={!ready || busy} onClick={save}>{busy ? 'Saving…' : `Save ${ready} recipe${ready === 1 ? '' : 's'}`}</button>
+            {plan.some((g) => !g.ok) && <span className="muted" style={{ fontSize: 13 }}>Rows in red are skipped: fix the name in the file (or add the stock item) and upload again.</span>}
+          </div>
+        </>
+      )}
     </div>
   );
 }

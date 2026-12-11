@@ -37,13 +37,25 @@ function apply(bar) {
   const q = clean(bar.querySelector('input')?.value).toLowerCase();
   const sel = [...bar.querySelectorAll('select')].map((s) => ({ i: Number(s.dataset.col), v: s.value })).filter((s) => s.v);
   let shown = 0, total = 0;
-  for (const tr of bodyRows(table)) {
-    const whole = tr.cells.length === 1 && tr.cells[0].colSpan > 1;
-    if (whole) { if (q || sel.length) tr.setAttribute('data-tt-hide', ''); else tr.removeAttribute('data-tt-hide'); continue; }
+  const rows = bodyRows(table);
+  const isWhole = (tr) => tr.cells.length === 1 && tr.cells[0].colSpan > 1;
+  const vis = rows.map((tr) => {
+    if (isWhole(tr)) return null; // decided below
     total++;
     const ok = (!q || clean(tr.textContent).toLowerCase().includes(q)) && sel.every((s) => clean(tr.cells[s.i]?.textContent).slice(0, 60) === s.v);
-    if (ok) { tr.removeAttribute('data-tt-hide'); shown++; } else tr.setAttribute('data-tt-hide', '');
-  }
+    if (ok) shown++;
+    return ok;
+  });
+  rows.forEach((tr, i) => {
+    if (vis[i] === null) {
+      // a row across the whole table: an opened detail (an editor, a form) follows the row above it;
+      // a group heading shows when one of the rows under it shows
+      const heading = !tr.querySelector('input, select, textarea, button, table, form') && rows[i + 1] && !isWhole(rows[i + 1]);
+      if (!heading && i > 0) vis[i] = !!vis[i - 1];
+      else { let any = false; for (let j = i + 1; j < rows.length && vis[j] !== null && !isWhole(rows[j]); j++) if (vis[j]) { any = true; break; } vis[i] = any || !(q || sel.length); }
+    }
+    if (vis[i]) tr.removeAttribute('data-tt-hide'); else tr.setAttribute('data-tt-hide', '');
+  });
   const count = bar.querySelector('.tt-count');
   if (count) count.textContent = q || sel.length ? `${shown} of ${total} rows` : '';
   const reset = bar.querySelector('.tt-reset');
