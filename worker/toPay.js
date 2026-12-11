@@ -8,7 +8,7 @@
 //   ignored     someone marked it "not a bill" in To fix
 // When the expenses sheet later lists the payment (same amount within 45 days), it is linked to the bill, not a second cost.
 // Everything made here is marked import_ref 'topay:<key>', so "Undo the import" removes it again.
-import { DEFAULT_SHEET, accFor, catFor, catalog, fold, isoDate, money, parseCsv, sha } from './expenseSheet.js';
+import { DEFAULT_SHEET, accFor, catFor, catalog, fold, headerIndex, isoDate, money, parseCsv, sha } from './expenseSheet.js';
 
 export const TOPAY_ROUTES = ['topay'];
 export const TOPAY_SCHEMA = [
@@ -19,15 +19,16 @@ const DEFAULT = { id: DEFAULT_SHEET.id, tab: 'المطلوب دفعها الفت
 const isDone = (notes) => /\bdone\b|تم الدفع|مدفوع/i.test(notes || '');
 
 async function readRows(cfg) {
-  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(cfg.tab)}`;
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(cfg.tab)}`;
   const res = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (MariamCoffee to-pay)' } });
   const text = await res.text();
   if (!res.ok || /^\s*<!doctype html|<html/i.test(text)) throw new Error('The “to pay” tab could not be read: check the sheet is shared “anyone with the link can view” and the tab name.');
   const out = [], seen = new Map();
-  parseCsv(text).forEach((r, i) => {
-    if (i === 0) return; // the title / header row
+  const csv = parseCsv(text), hi = headerIndex(csv);
+  csv.forEach((r, i) => {
+    if (i <= hi) return; // the title and header rows
     const [d, no, cat, desc, method, tl, usd, notes] = r.map((x) => String(x || '').replace(/\s+/g, ' ').trim());
-    if (/الإجمالي|total/i.test(d) || (!d && !cat && !desc && !tl && !usd)) return;
+    if (/الإجمالي|total/i.test(d) || (!cat && !desc && !tl && !usd)) return;
     out.push({ row_no: i + 1, rawDate: d, date: isoDate(d), invoice_no: no, category: cat, description: desc, method, amount: money(tl), usd: money(usd), notes, extra: r.slice(8).filter((x) => String(x || '').trim()).join(' · ') });
   });
   for (const r of out) {

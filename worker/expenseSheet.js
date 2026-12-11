@@ -46,8 +46,15 @@ export const money = (v) => { const t = String(v || '').replace(/[^\d.,-]/g, '')
 export const isoDate = (v) => { const m = String(v || '').trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : null; };
 export async function sha(s) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join(''); }
 
+/** The index of the header row (the one with "التاريخ" / "تصنيف المصروف" / "Date"); rows after it are data.
+ *  Asked with headers=0 so Google does not merge the first rows into one header row (that hid the first data row). */
+export function headerIndex(csv) {
+  const i = csv.findIndex((r) => r.some((c) => /^\s*(التاريخ|date|tarih)\s*$/i.test(String(c || ''))) || r.filter((c) => /تصنيف|البيان|طريقة الدفع|المبلغ/.test(String(c || ''))).length >= 2);
+  return i >= 0 ? i : 0;
+}
+
 export async function fetchSheet(cfg) {
-  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(cfg.tab)}`;
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(cfg.tab)}`;
   const res = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (MariamCoffee expenses)' }, redirect: 'follow' });
   const text = await res.text();
   if (!res.ok || /^\s*<!doctype html|<html/i.test(text)) throw new Error('The sheet could not be read: share it “anyone with the link can view”, and check the tab name.');
@@ -58,10 +65,11 @@ export async function fetchSheet(cfg) {
 export async function sheetRows(cfg) {
   const csv = await fetchSheet(cfg);
   const out = [], seen = new Map();
+  const hi = headerIndex(csv);
   csv.forEach((r, i) => {
-    if (i === 0) return; // title / headers
+    if (i <= hi) return; // title and header rows
     const [d, no, cat, desc, method, tl, usd, notes] = r.map((x) => String(x || '').replace(/\s+/g, ' ').trim());
-    if (/الإجمالي|total/i.test(d) || (!d && !cat && !desc && !tl && !usd)) return;
+    if (/الإجمالي|total/i.test(d) || (!cat && !desc && !tl && !usd)) return;
     out.push({ row_no: i + 1, rawDate: d, date: isoDate(d), invoice_no: no, category: cat, description: desc, method, amount: money(tl), usd: money(usd), notes });
   });
   for (const r of out) {
