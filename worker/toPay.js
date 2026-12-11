@@ -156,12 +156,17 @@ export async function handleToPay({ sub, request, env, me, h }) {
   if (sub === 'pay' && m === 'POST') {
     const id = Number(parts[3]);
     const b = await h.body(request);
-    const e = await db.prepare('SELECT id, status FROM expenses WHERE id = ? AND deleted = 0').bind(id).first();
+    const e = await db.prepare('SELECT * FROM expenses WHERE id = ? AND deleted = 0').bind(id).first();
     if (!e) h.fail(404, 'Bill not found.');
     if (e.status === 'paid') h.fail(400, 'Already paid.');
     const acc = Number(b.account_id) || null;
     if (!acc) h.fail(400, 'Choose the account it was paid from.');
     const date = h.isDate?.(b.date) ? b.date : h.nowIso().slice(0, 10);
+    const part = Number(b.amount);
+    if (part > 0 && part < e.amount - 0.005) {
+      const { partPay } = await import('./accounting.js');
+      return h.json({ ok: true, ...(await partPay(db, h, me, e, { amount: part, account_id: acc, paid_date: date })) });
+    }
     await db.prepare("UPDATE expenses SET status = 'paid', paid_date = ?, account_id = ?, updated_at = ? WHERE id = ?").bind(date, acc, h.nowIso(), id).run();
     await h.audit(db, me, 'topay.pay', { id, account: acc, date });
     return h.json({ ok: true });

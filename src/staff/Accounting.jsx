@@ -338,13 +338,17 @@ function Breakdown({ rows }) {
 export function MarkPaid({ ctx, record, onClose }) {
   const [acc, setAcc] = useState('');
   const [date, setDate] = useState(ctx.today);
+  const [paid, setPaid] = useState(String(record.amount));
   const [err, setErr] = useState('');
   const box = useRef(null);
+  const amt = Number(String(paid).replace(',', '.'));
+  const part = amt > 0 && amt < record.amount - 0.005;
   // the form opens above the list: bring it into view (the button pressed may be far down the page)
   useEffect(() => { box.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, [record.id]);
   async function save() {
     try {
-      await api('expenses/' + record.id, { method: 'PATCH', body: { status: 'paid', account_id: acc ? Number(acc) : null, paid_date: date } });
+      if (!(amt > 0) || amt > record.amount + 0.005) throw new Error(`Type an amount between 0 and ${money2(record.amount)}.`);
+      await api('expenses/' + record.id, { method: 'PATCH', body: { status: 'paid', account_id: acc ? Number(acc) : null, paid_date: date, ...(part ? { paid_amount: amt } : {}) } });
       onClose(); ctx.reload();
     } catch (e) { setErr(e.message); }
   }
@@ -356,8 +360,10 @@ export function MarkPaid({ ctx, record, onClose }) {
         <label className="field"><span>Paid from</span><select value={acc} onChange={(e) => setAcc(e.target.value)}><option value="">Choose…</option>
           {ctx.accounts.filter((a) => a.active).map((a) => <option key={a.id} value={a.id}>{a.name} ({ACCOUNT_TYPES[a.type]})</option>)}</select></label>
         <label className="field"><span>Payment date</span><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
-        <button className="btn primary" onClick={save} disabled={!acc}>Mark paid</button>
+        <label className="field"><span>Amount paid (TL)</span><input inputMode="decimal" value={paid} onChange={(e) => setPaid(e.target.value)} /></label>
+        <button className="btn primary" onClick={save} disabled={!acc}>{part ? `Pay ${money2(amt)} (part)` : 'Mark paid'}</button>
       </div>
+      {part && <p className="muted" style={{ fontSize: 12.5, margin: '6px 0 0' }}>A part payment: {money2(amt)} is saved as paid, and {money2(record.amount - amt)} stays to pay on this bill.</p>}
       {err && <div className="error" role="alert">{err}</div>}
     </div>
   );

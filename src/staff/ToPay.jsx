@@ -85,16 +85,27 @@ export default function ToPay({ user }) {
 function PayForm({ bill, accounts, today, onClose, onDone }) {
   const [acc, setAcc] = useState(() => String(accounts.find((a) => a.name === bill.account)?.id || '')); // the planned account
   const [date, setDate] = useState(today);
+  const [paid, setPaid] = useState(String(bill.amount));
   const [err, setErr] = useState('');
+  const amt = Number(String(paid).replace(',', '.'));
+  const part = amt > 0 && amt < bill.amount - 0.005;
   return (
-    <form className="stack" style={{ gap: 8, padding: '6px 0' }} onSubmit={async (e) => { e.preventDefault(); try { await api('topay/pay/' + bill.id, { method: 'POST', body: { account_id: acc, date } }); onDone(`“${bill.name}” marked paid.`); } catch (x) { setErr(x.message); } }}>
+    <form className="stack" style={{ gap: 8, padding: '6px 0' }} onSubmit={async (e) => {
+      e.preventDefault();
+      try {
+        if (!(amt > 0) || amt > bill.amount + 0.005) throw new Error(`Type an amount between 0 and ${money2(bill.amount)}.`);
+        await api('topay/pay/' + bill.id, { method: 'POST', body: { account_id: acc, date, ...(part ? { amount: amt } : {}) } });
+        onDone(part ? `${money2(amt)} paid on “${bill.name}”; ${money2(bill.amount - amt)} still to pay.` : `“${bill.name}” marked paid.`);
+      } catch (x) { setErr(x.message); }
+    }}>
       <b>Mark paid · {bill.name} ({money2(bill.amount)})</b>
       <div className="form-grid">
         <label className="field"><span>Paid from</span><select value={acc} onChange={(e) => setAcc(e.target.value)} required><option value="">Choose…</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
         <label className="field"><span>Payment date</span><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
+        <label className="field"><span>Amount paid (TL)</span><input inputMode="decimal" value={paid} onChange={(e) => setPaid(e.target.value)} /></label>
       </div>
-      <p className="muted" style={{ fontSize: 12.5 }}>For a bill from the sheet, you can also write DONE in its row: the next sync marks it paid.</p>
-      <div style={{ display: 'flex', gap: 6 }}><button className="btn primary">Confirm payment</button><button type="button" className="btn ghost" onClick={onClose}>Cancel</button></div>
+      <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>{part ? `A part payment: ${money2(amt)} is saved as paid and ${money2(bill.amount - amt)} stays to pay on this bill.` : 'Pay less than the full amount for a part payment. For a bill from the sheet, you can also write DONE in its row: the next sync marks it paid.'}</p>
+      <div style={{ display: 'flex', gap: 6 }}><button className="btn primary">{part ? `Pay ${money2(amt)} (part)` : 'Confirm payment'}</button><button type="button" className="btn ghost" onClick={onClose}>Cancel</button></div>
       {err && <div className="banner bad" style={{ marginTop: 8 }}><span>{err}</span></div>}
     </form>
   );

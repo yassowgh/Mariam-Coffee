@@ -240,6 +240,12 @@ async function records({ request, env, me, h }, id) {
   if (row && !h.isOwner(me) && row.user_id !== me.id) h.fail(403, 'Only the owner can change records entered by someone else.');
   if (request.method === 'PATCH' && row) {
     const b = await h.body(request);
+    // a part payment: the paid part becomes its own paid record, the bill keeps the rest (still to pay)
+    const part = Number(b.paid_amount);
+    if (b.status === 'paid' && row.status !== 'paid' && part > 0 && part < row.amount - 0.005) {
+      const r = await partPay(db, h, me, row, { amount: part, account_id: Number(b.account_id) || null, paid_date: h.isDate(b.paid_date) ? b.paid_date : h.localParts().date });
+      return h.json({ record: await db.prepare(`${SELECT} WHERE e.id = ?`).bind(id).first(), paid: r });
+    }
     // marking as paid / changing the status needs the full payment details
     if ('status' in b && b.status === 'paid' && !b.paid_date) b.paid_date = h.localParts().date;
     const r = await clean(db, b, h, { partial: true, current: row });
@@ -256,6 +262,27 @@ async function records({ request, env, me, h }, id) {
     return h.json({ ok: true });
   }
   return h.fail(405, 'Not allowed.');
+}
+
+/** Pay part of a bill: a copy of the record with the paid amount is saved as paid (marked "part payment"), and the bill's
+ *  amount goes down by it and stays to pay. The two together are the same cost as before. */
+export async function partPay(db, h, me, row, { amount, account_id, paid_date }) {
+  const amt = Math.round(amount * 100) / 100;
+  if (!(amt > 0) || amt >= row.amount) h.fail(400, 'A part payment is more than 0 and less than the amount still to pay.');
+  if (!account_id) h.fail(400, 'Choose the account it was paid from.');
+  const cols = (await db.prepare("SELECT name FROM pragma_table_info('expenses')").all()).results.map((c) => c.name).filter((c) => c !== 'id');
+  const now = h.nowIso();
+  const ins = await db.prepare(`INSERT INTO expenses (${cols.join(', ')}) SELECT ${cols.join(', ')} FROM expenses WHERE id = ?`).bind(row.id).run();
+  const pid = ins.meta.last_row_id;
+  const note = `Part payment of #${row.id} (${row.amount} TL)`;
+  await db.prepare(`UPDATE expenses SET amount = ?, fees = 0, status = 'paid', paid_date = ?, account_id = ?, due_date = NULL, import_ref = NULL,
+    name = ?, reason = ?, created_at = ?, updated_at = ?, user_id = ? WHERE id = ?`)
+    .bind(amt, paid_date, account_id, `${row.name} (part payment)`.slice(0, 160), [note, row.reason].filter(Boolean).join(' · ').slice(0, 500), now, now, me.id, pid).run();
+  const left = Math.round((row.amount - amt) * 100) / 100;
+  await db.prepare('UPDATE expenses SET amount = ?, reason = ?, updated_at = ? WHERE id = ?')
+    .bind(left, [row.reason, `${amt} TL paid on ${paid_date} (#${pid})`].filter(Boolean).join(' · ').slice(0, 500), now, row.id).run();
+  await h.audit(db, me, 'expense.partpay', { id: row.id, paid: amt, left, payment: pid });
+  return { payment_id: pid, paid: amt, left };
 }
 
 /** Names used before, for the "paid to" and "paid by" suggestions. */
