@@ -83,6 +83,9 @@ export async function syncToPay(env, h) {
     if (!cat) { await save(r, 'unmapped', { detail: `Category “${r.category || '(empty)'}” is not linked to a category here.` }); res.unmapped++; continue; }
     const acc = accFor(map, accs, r.method);
     const due = r.date || k?.date || today;
+    // a bill for this row already made (two syncs at once, or a row that was reset): keep it, never a second one
+    const mine = await db.prepare("SELECT id, status FROM expenses WHERE deleted = 0 AND import_ref = ? ORDER BY id LIMIT 1").bind('topay:' + r.key).first();
+    if (mine) { await save(r, mine.status === 'paid' ? 'paid' : 'bill', { expense_id: mine.id }); continue; }
     // already recorded as paid (e.g. the payment is in the expenses log): no second bill
     // (same amount and same category, within 10 days before to 45 days after: an amount alone is not enough)
     const paidAlready = await db.prepare(`SELECT id, name, date FROM expenses WHERE deleted = 0 AND status = 'paid' AND abs(amount - ?) <= 1 AND category_id = ?

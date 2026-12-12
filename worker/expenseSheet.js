@@ -144,15 +144,15 @@ export async function syncSheet(env, h) {
     const cat = catFor(cfg, cats, r.category), acc = accFor(cfg, accs, r.method);
     if (!cat || !acc) { await save(r, 'unmapped', { detail: [!cat && `category “${r.category || '(empty)'}” is not linked to a category`, !acc && `payment “${r.method}” is not linked to an account`].filter(Boolean).join('; ') }); res.unmapped++; continue; }
     // the same cost already here (entered by hand, from the Notion import or from a Drive invoice)?
-    const cands = (await db.prepare(`SELECT e.id, e.name, e.amount, e.date, e.import_ref, (SELECT i.raw FROM invoices i WHERE i.expense_id = e.id LIMIT 1) AS inv_raw
+    const cands = (await db.prepare(`SELECT e.id, e.name, e.amount, e.date, e.status, e.import_ref, (SELECT i.raw FROM invoices i WHERE i.expense_id = e.id LIMIT 1) AS inv_raw
       FROM expenses e WHERE e.deleted = 0 AND (e.import_ref IS NULL OR e.import_ref NOT LIKE 'sheet:%') AND abs(e.amount - ?) <= 1
       AND (abs(julianday(coalesce(e.paid_date, e.date)) - julianday(?)) <= 3
-        OR (substr(coalesce(e.import_ref, ''), 1, 6) = 'topay:' AND julianday(?) - julianday(e.date) BETWEEN -3 AND 45))`).bind(r.amount, r.date, r.date).all()).results.filter((e) => !taken.has(e.id));
+        OR (e.status <> 'paid' AND julianday(?) - julianday(coalesce(e.due_date, e.date)) BETWEEN -10 AND 120))`).bind(r.amount, r.date, r.date).all()).results.filter((e) => !taken.has(e.id));
     if (cands.length === 1) {
       const e = cands[0];
       // a cost made earlier from a Drive invoice takes the sheet's category, account and date (the sheet is the reference)
       // a bill from the "to pay" tab: the sheet row is its payment
-      if ((e.import_ref || '').startsWith('topay:')) await db.prepare("UPDATE expenses SET status = 'paid', paid_date = ?, account_id = ?, updated_at = ? WHERE id = ?").bind(r.date, acc, now, e.id).run();
+      if (e.status !== 'paid') await db.prepare("UPDATE expenses SET status = 'paid', paid_date = ?, account_id = ?, updated_at = ? WHERE id = ?").bind(r.date, acc, now, e.id).run();
       else if (/"drive"/.test(e.inv_raw || '')) await db.prepare("UPDATE expenses SET category_id = ?, account_id = ?, status = 'paid', paid_date = ?, date = ?, updated_at = ? WHERE id = ?").bind(cat, acc, r.date, r.date, now, e.id).run();
       taken.add(e.id);
       await save(r, 'linked', { expense_id: e.id, detail: `Already recorded: #${e.id} “${e.name}” (${e.amount} TL, ${e.date}).` }); res.linked++; continue;

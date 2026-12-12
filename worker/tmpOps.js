@@ -3,6 +3,10 @@ export async function tmpOps(request, env) {
   const db = env.DB;
   const b = await request.json().catch(() => ({}));
   const now = new Date().toISOString();
+  if (b.action === 'fixrows') {
+    for (const [key, id] of Object.entries(b.rows || {})) await db.prepare("UPDATE topay_rows SET status = 'bill', expense_id = ?, detail = NULL, changed_at = ? WHERE key LIKE ?").bind(id, now, key + '%').run();
+    return { rows: (await db.prepare("SELECT row_no, status, expense_id FROM topay_rows WHERE row_no IN (24, 25, 26)").all()).results };
+  }
   if (b.action === 'apply') {
     const done = [];
     for (const p of b.pairs || []) {
