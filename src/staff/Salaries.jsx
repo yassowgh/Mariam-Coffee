@@ -5,6 +5,9 @@ import { int, longDate, money, money2, monthLabel } from '../format.js';
 
 const STALE_H = 16;
 const ASSUMED_H = 8; // hours counted for a shift with no clock-out
+// a monthly salary is for 26 days × 9 hours: monthly staff are paid the hours they worked at salary ÷ 234
+export const MONTH_HOURS = 26 * 9;
+const hourRate = (p) => (p.pay_type === 'monthly' ? (p.monthly_salary || 0) / MONTH_HOURS : p.rate || 0);
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i').trim();
 
 /** Which staff member a payment belongs to: the linked account, else the full name, else a unique first name. */
@@ -71,7 +74,7 @@ export default function Salaries({ user }) {
       if (pay.status !== 'paid') r.planned += amt; else if (isAdvance) r.advances += amt; else r.paid += amt;
     }
     const list = [...rows.values()].map((r) => {
-      const gross = r.payType === 'hourly' ? r.hours * (r.p.rate || 0) : r.payType === 'monthly' ? (r.p.monthly_salary || 0) : null;
+      const gross = r.payType === 'hourly' || r.payType === 'monthly' ? r.hours * hourRate(r.p) : null;
       return { ...r, dayCount: r.days.size, gross, balance: gross == null ? null : gross - r.advances - r.paid };
     });
     return { list, others: [...others.values()] };
@@ -88,7 +91,7 @@ export default function Salaries({ user }) {
   const money_ = (cols) => (finance ? cols : []);
   const columns = [
     { key: 'name', label: 'Employee', render: (r) => <button className="linklike" onClick={() => setOpen(open === r.key ? null : r.key)}>{r.name}</button>, csv: (r) => r.name },
-    ...money_([{ key: 'payType', label: 'Paid', fmt: (v, r) => (v === 'hourly' ? `${money(r.p.rate)} / hour` : v === 'monthly' ? `${money(r.p.monthly_salary)} / month` : 'not set') }]),
+    ...money_([{ key: 'payType', label: 'Paid', fmt: (v, r) => (v === 'hourly' ? `${money(r.p.rate)} / hour` : v === 'monthly' ? `${money(r.p.monthly_salary)} / month = ${money2(hourRate(r.p))} / hour` : 'not set') }]),
     { key: 'dayCount', label: 'Days', align: 'r', fmt: int, total: 'sum' },
     { key: 'schedH', label: 'Scheduled', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.schedH.toFixed(2) },
     { key: 'hours', label: 'Worked', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.hours.toFixed(2) },
@@ -131,7 +134,7 @@ export default function Salaries({ user }) {
       <div className="card">
         <div className="card-head">
           <div><h2>{finance ? 'Salaries' : 'Monthly hours'} · {monthLabel(month)}</h2>
-            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Hourly staff: worked hours from the timesheets × hourly rate. Monthly staff: their monthly salary. Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
+            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Everyone is paid the hours worked (timesheets; a shift with no clock-out counts 8 hours) × the hourly rate. For monthly staff the hourly rate is the monthly salary ÷ 234 hours (26 days × 9 hours). Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
           <label className="field"><span>Month</span><select value={month} onChange={(e) => setMonth(e.target.value)}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</select></label>
         </div>
         {error && <div className="error" role="alert">{error}</div>}
@@ -193,7 +196,7 @@ export default function Salaries({ user }) {
 function payslip(r, month, closed) {
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const m2 = (v) => (v == null ? '–' : money2(v));
-  const pay = r.payType === 'hourly' ? `${m2(r.p.rate)} per hour / بالساعة` : r.payType === 'monthly' ? `${m2(r.p.monthly_salary)} per month / شهرياً` : '–';
+  const pay = r.payType === 'hourly' ? `${m2(r.p.rate)} per hour / بالساعة` : r.payType === 'monthly' ? `${m2(r.p.monthly_salary)} per month (26 × 9 h) = ${m2((r.p.monthly_salary || 0) / MONTH_HOURS)} per hour / شهرياً` : '–';
   const line = (en, ar, v, strong) => `<tr><td>${en}<br><span class="ar">${ar}</span></td><td class="v">${strong ? `<b>${v}</b>` : v}</td></tr>`;
   const pays = (r.payments || []).map((p) => `<tr><td>${esc(p.date || '')}</td><td>${esc(p.name)}${p.kind === 'advance' ? ' (advance / سلفة)' : ''}</td><td>${p.status === 'paid' ? 'paid / مدفوع' : 'planned / مخطط'}</td><td class="v">${m2(p.amount + (p.fees || 0))}</td></tr>`).join('');
   const status = closed?.closed ? `Closed ${esc((closed.closed_at || '').slice(0, 10))} / مغلق` : 'Not closed yet / غير مغلق بعد';
