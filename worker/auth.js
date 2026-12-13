@@ -47,6 +47,9 @@ export function readCookie(request, name) {
   return null;
 }
 
-export function sessionCookie(token, maxAgeSec) {
-  return `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSec}`;
+/** The sign-in cookie. On mariamcoffeeshop.com it is shared with www.mariamcoffeeshop.com (before, opening the other
+ *  address looked like being signed out). */
+export function sessionCookie(token, maxAgeSec, host = '') {
+  const domain = /(^|\.)mariamcoffeeshop\.com$/i.test(host) ? '; Domain=mariamcoffeeshop.com' : '';
+  return `${COOKIE}=${token}; Path=/${domain}; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSec}`;
 }

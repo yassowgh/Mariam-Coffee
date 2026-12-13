@@ -4,7 +4,7 @@ import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money, money2, monthLabel } from '../format.js';
 
 const STALE_H = 16;
-const ASSUMED_H = 8; // hours counted for a shift with no clock-out
+const ASSUMED_H = 9; // hours counted for a shift with no clock-out (a full 9-hour day)
 // a monthly salary is for 26 days × 9 hours: monthly staff are paid the hours they worked at salary ÷ 234
 export const MONTH_HOURS = 26 * 9;
 const hourRate = (p) => (p.pay_type === 'monthly' ? (p.monthly_salary || 0) / MONTH_HOURS : p.rate || 0);
@@ -52,7 +52,7 @@ export default function Salaries({ user }) {
       if (!p) continue;
       const r = row(p);
       r.records.push(a);
-      // no clock-out (forgotten): counted as an 8-hour shift
+      // no clock-out (forgotten): counted as a 9-hour shift
       if (a.out_at) { r.hours += (Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000; r.days.add(toLocal(a.in_at).date); } else if (now - Date.parse(a.in_at) > STALE_H * 3600000) { r.missing++; r.hours += ASSUMED_H; r.days.add(toLocal(a.in_at).date); }
     }
     for (const s of data.shifts) { const p = people.find((x) => x.id === s.user_id); if (p) row(p).schedH += shiftHours(s); }
@@ -95,7 +95,7 @@ export default function Salaries({ user }) {
     { key: 'dayCount', label: 'Days', align: 'r', fmt: int, total: 'sum' },
     { key: 'schedH', label: 'Scheduled', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.schedH.toFixed(2) },
     { key: 'hours', label: 'Worked', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.hours.toFixed(2) },
-    { key: 'missing', label: 'No clock-out (8 h each)', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
+    { key: 'missing', label: 'No clock-out (9 h each)', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
     ...money_([{ key: 'gross', label: 'Salary earned', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.gross == null ? '' : r.gross.toFixed(2)) },
     { key: 'advances', label: 'Advances', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.advances.toFixed(2) },
     { key: 'paid', label: 'Salary paid', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.paid.toFixed(2) },
@@ -134,7 +134,7 @@ export default function Salaries({ user }) {
       <div className="card">
         <div className="card-head">
           <div><h2>{finance ? 'Salaries' : 'Monthly hours'} · {monthLabel(month)}</h2>
-            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Everyone is paid the hours worked (timesheets; a shift with no clock-out counts 8 hours) × the hourly rate. For monthly staff the hourly rate is the monthly salary ÷ 234 hours (26 days × 9 hours). Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
+            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Everyone is paid the hours worked (timesheets; a shift with no clock-out counts 9 hours) × the hourly rate. For monthly staff the hourly rate is the monthly salary ÷ 234 hours (26 days × 9 hours). Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
           <label className="field"><span>Month</span><select value={month} onChange={(e) => setMonth(e.target.value)}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</select></label>
         </div>
         {error && <div className="error" role="alert">{error}</div>}

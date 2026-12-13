@@ -1,9 +1,9 @@
 // Salaries as a cost, estimated every day from the timesheets (before the month is closed in Salaries):
-//   hourly staff:  hours worked × hourly rate; a shift with no clock-out (older than 16 h) counts as 8 hours
+//   hourly staff:  hours worked × hourly rate; a shift with no clock-out (older than 16 h) counts as 9 hours
 //   monthly staff: the same, at the monthly salary ÷ 234 hours (a monthly salary is for 26 days × 9 hours)
 // "extra" is what is not in the costs yet: the estimate minus the salary costs already recorded for the month
 // (0 once the month is closed: closing makes the salary bills).
-const STALE_H = 16, ASSUMED_H = 8, MONTH_HOURS = 26 * 9;
+const STALE_H = 16, ASSUMED_H = 9, MONTH_HOURS = 26 * 9;
 const daysIn = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
 const nextMonth = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; };
 

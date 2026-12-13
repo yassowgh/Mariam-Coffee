@@ -63,8 +63,22 @@ const DEFAULT_CATEGORIES = [['Coffee beans', 1], ['Milk & dairy', 1], ['Cups & p
   ['Pastries & food supplies', 1], ['Water', 1], ['Cleaning supplies', 0], ['Repairs & maintenance', 0], ['Transport', 0],
   ['Marketing', 0], ['Other', 0]];
 
+/** Database calls from far away (another country) can fail now and then with a network error: try again (3 times). */
+const TRANSIENT = /D1_ERROR|network|connection|timed? ?out|overloaded|reset|unavailable|internal error|try again|storage/i;
+async function retry(fn, tries = 3) {
+  for (let i = 1; ; i++) {
+    try { return await fn(); } catch (e) {
+      if (i >= tries || e instanceof HttpError || !TRANSIENT.test(String(e?.message || e))) throw e;
+      await new Promise((r) => setTimeout(r, 150 * i));
+    }
+  }
+}
+
 let schemaReady = null;
 function ensureSchema(db) {
+  return retry(() => ensureSchemaOnce(db));
+}
+function ensureSchemaOnce(db) {
   if (!schemaReady) {
     schemaReady = (async () => {
       await db.batch([...SCHEMA, ...ACCOUNTING_SCHEMA, ...TEAM_SCHEMA, ...INVENTORY_SCHEMA, ...LOYALTY_SCHEMA, ...PURCHASE_SCHEMA, ...TILL_SCHEMA, ...DRIVE_SCHEMA, ...INTEGRATION_SCHEMA, ...SHEET_SCHEMA].map((s) => db.prepare(s)));
@@ -171,8 +185,8 @@ export async function currentUser(request, env) {
   await ensureSchema(env.DB);
   const token = readCookie(request, COOKIE);
   if (!token) return null;
-  const u = await env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token = ? AND s.expires > ? AND u.active = 1`).bind(token, Date.now()).first();
+  const u = await retry(() => env.DB.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.token = ? AND s.expires > ? AND u.active = 1`).bind(token, Date.now()).first());
   return u || null;
 }
 export const isOwner = (u) => !!u && rolesOf(u).includes('owner');
@@ -183,7 +197,7 @@ async function login(request, env, passwordOk) {
   const { username, password } = await body(request);
   const uname = str(username, 60).toLowerCase();
   if (!uname || !password) fail(400, 'Enter your username and password.');
-  let u = await db.prepare('SELECT * FROM users WHERE username = ?').bind(uname).first();
+  let u = await retry(() => db.prepare('SELECT * FROM users WHERE username = ?').bind(uname).first());
   if (!u) {
     // First start: no accounts yet -> "owner" + the existing upload password creates the owner account.
     const { n } = await db.prepare('SELECT COUNT(*) AS n FROM users').first();
@@ -199,17 +213,18 @@ async function login(request, env, passwordOk) {
     fail(401, 'Wrong username or password.');
   }
   const token = newToken();
-  await db.batch([
-    db.prepare('DELETE FROM sessions WHERE expires < ?').bind(Date.now()),
-    db.prepare('INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)').bind(token, u.id, Date.now() + SESSION_DAYS * 86400000),
-  ]);
-  return json({ user: publicUser(u) }, 200, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+  await retry(() => db.prepare('INSERT OR IGNORE INTO sessions (token, user_id, expires) VALUES (?, ?, ?)').bind(token, u.id, Date.now() + SESSION_DAYS * 86400000).run());
+  // tidying old sessions must never stop a sign-in
+  await db.prepare('DELETE FROM sessions WHERE expires < ?').bind(Date.now()).run().catch(() => {});
+  return json({ user: publicUser(u) }, 200, { 'set-cookie': sessionCookie(token, SESSION_DAYS * 86400, new URL(request.url).hostname) });
 }
 
 async function logout(request, env) {
   const token = readCookie(request, COOKIE);
   if (token) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
-  return json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0) });
+  const res = json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0, new URL(request.url).hostname) });
+  res.headers.append('set-cookie', sessionCookie('', 0)); // the older cookie of this address only
+  return res;
 }
 
 async function changeOwnPassword(request, env, me) {
@@ -599,14 +614,28 @@ export async function handleStaff(request, env, path, passwordOk) {
         break;
       }
       case 'activity': return await activity(request, env, me);
+      case 'server-errors': {
+        // the last server errors (owner): what went wrong, where (Cloudflare location, country) and when
+        need(me, 'owner');
+        const list = await env.DATA.list({ prefix: 'error:' });
+        const keys = list.keys.map((k) => k.name).sort().reverse().slice(0, 50);
+        return json({ errors: (await Promise.all(keys.map((k) => env.DATA.get(k, 'json')))).filter(Boolean) });
+      }
       default:
     }
     return json({ error: 'Not found' }, 404);
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
     console.error(e);
-    return json({ error: 'Something went wrong on the server. Please try again.' }, 500);
+    // kept so it can be looked at later (the last 50), with a short reference shown to the person
+    const ref = Math.random().toString(36).slice(2, 8);
+    try {
+      const cf = request.cf || {};
+      await env.DATA?.put(`error:${Date.now()}:${ref}`, JSON.stringify({ at: new Date().toISOString(), ref, path, method: request.method,
+        message: String(e?.message || e).slice(0, 500), stack: String(e?.stack || '').slice(0, 1500), colo: cf.colo || null, country: cf.country || null }), { expirationTtl: 60 * 86400 });
+    } catch { /* never mind */ }
+    return json({ error: `Something went wrong on the server. Please try again. (ref ${ref}: ${String(e?.message || e).slice(0, 120)})` }, 500);
   }
 }
 
-export const STAFF_ROUTES = [...ISSUE_ROUTES, ...TOPAY_ROUTES, ...SUPPLIER_ROUTES, ...PRODUCT_COST_ROUTES, ...SHEET_ROUTES, ...INTEGRATION_ROUTES, ...DRIVE_ROUTES, ...TILL_ROUTES, ...PURCHASE_ROUTES, ...LOYALTY_ROUTES, ...INVENTORY_ROUTES, ...PLANNER_ROUTES, ...ACCOUNTING_ROUTES, ...EMAIL_ROUTES, ...PUBLIC_EMAIL_ROUTES, ...TEAM_ROUTES, 'login', 'logout', 'me', 'users', 'shifts', 'clock', 'attendance', 'site', 'activity', 'upload-token'];
+export const STAFF_ROUTES = [...ISSUE_ROUTES, ...TOPAY_ROUTES, ...SUPPLIER_ROUTES, ...PRODUCT_COST_ROUTES, ...SHEET_ROUTES, ...INTEGRATION_ROUTES, ...DRIVE_ROUTES, ...TILL_ROUTES, ...PURCHASE_ROUTES, ...LOYALTY_ROUTES, ...INVENTORY_ROUTES, ...PLANNER_ROUTES, ...ACCOUNTING_ROUTES, ...EMAIL_ROUTES, ...PUBLIC_EMAIL_ROUTES, ...TEAM_ROUTES, 'login', 'logout', 'me', 'users', 'shifts', 'clock', 'attendance', 'site', 'activity', 'upload-token', 'server-errors'];
