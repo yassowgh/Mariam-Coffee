@@ -74,13 +74,18 @@ async function retry(fn, tries = 3) {
   }
 }
 
-let schemaReady = null;
-function ensureSchema(db) {
-  return retry(() => ensureSchemaOnce(db));
+// Only a "done" flag is shared between requests, never the work itself: a promise started by one request cannot be
+// awaited by another in Cloudflare Workers ("This promise was created by a request that has since ended"), which
+// broke signing in when the first request on a fresh server was cancelled. Two requests may both run it: it is safe twice.
+let schemaDone = false;
+async function ensureSchema(db) {
+  if (schemaDone) return;
+  await retry(() => ensureSchemaOnce(db));
+  schemaDone = true;
 }
-function ensureSchemaOnce(db) {
-  if (!schemaReady) {
-    schemaReady = (async () => {
+async function ensureSchemaOnce(db) {
+  {
+    await (async () => {
       await db.batch([...SCHEMA, ...ACCOUNTING_SCHEMA, ...TEAM_SCHEMA, ...INVENTORY_SCHEMA, ...LOYALTY_SCHEMA, ...PURCHASE_SCHEMA, ...TILL_SCHEMA, ...DRIVE_SCHEMA, ...INTEGRATION_SCHEMA, ...SHEET_SCHEMA].map((s) => db.prepare(s)));
       // columns added after the first release
       const cols = [['users', ['email TEXT', 'must_change INTEGER NOT NULL DEFAULT 0', 'pay_type TEXT', 'monthly_salary REAL', "lang TEXT NOT NULL DEFAULT 'en'"]], ['expenses', EXPENSE_COLUMNS], ['inventory_items', ITEM_COLUMNS], ['customers', CUSTOMER_COLUMNS]];
@@ -100,9 +105,8 @@ function ensureSchemaOnce(db) {
         const now = new Date().toISOString();
         await db.batch(DEFAULT_CATEGORIES.map(([c, stock]) => db.prepare('INSERT OR IGNORE INTO categories (name, stock, created_at) VALUES (?, ?, ?)').bind(c, stock, now)));
       }
-    })().catch((e) => { schemaReady = null; throw e; });
+    })();
   }
-  return schemaReady;
 }
 
 // ---------- helpers ----------
