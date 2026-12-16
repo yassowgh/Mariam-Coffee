@@ -636,8 +636,11 @@ export async function handleStaff(request, env, path, passwordOk) {
         if (to < from) fail(400, 'The end date is before the start.');
         const { results } = await env.DB.prepare('SELECT id, in_at, out_at, edited_by, note FROM attendance WHERE user_id = ? AND in_at >= ? AND in_at < ? ORDER BY in_at')
           .bind(who.id, localToIso(from, '00:00'), localToIso(addDaysIso(to, 1), '00:00')).all();
-        return json({ from, to, today, now: nowIso(), records: results, person: { id: who.id, name: who.name },
-          pay: showPay ? { pay_type: who.pay_type || null, rate: who.rate ?? null, monthly_salary: who.monthly_salary ?? null, start_date: who.start_date || null } : null });
+        const { PAY_HISTORY_SCHEMA } = await import('./accounting.js');
+        await env.DB.prepare(PAY_HISTORY_SCHEMA).run();
+        const history = showPay ? (await env.DB.prepare('SELECT user_id, month, pay_type, monthly_salary, rate FROM pay_history WHERE user_id = ? ORDER BY month').bind(who.id).all()).results : [];
+        return json({ from, to, today, now: nowIso(), records: results, history, person: { id: who.id, name: who.name },
+          pay: showPay ? { id: who.id, pay_type: who.pay_type || null, rate: who.rate ?? null, monthly_salary: who.monthly_salary ?? null, start_date: who.start_date || null } : null });
       }
       case 'server-errors': {
         // the last server errors (owner): what went wrong, where (Cloudflare location, country) and when

@@ -1,9 +1,10 @@
 // Salaries as a cost, estimated every day from the timesheets (before the month is closed in Salaries):
 //   the same rule as the Salaries page (src/lib/pay.js): hours × hourly rate; monthly staff at salary ÷ 360,
-//   plus 4 paid days off a month; a shift with no clock-out (older than 16 h) counts as 9 hours
+//   plus 4 paid days off a month; a shift with no clock-out (older than 16 h) counts as 9 hours, ending by 1:00 at night
 // "extra" is what is not in the costs yet: the estimate minus the salary costs already recorded for the month
 // (0 once the month is closed: closing makes the salary bills).
-import { payFor, recordHours } from '../src/lib/pay.js';
+import { payFor, payInMonth, recordHours } from '../src/lib/pay.js';
+import { PAY_HISTORY_SCHEMA } from './accounting.js';
 const daysIn = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
 const nextMonth = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; };
 
@@ -19,6 +20,8 @@ export async function salaryEstimate(db, h, month) {
       WHERE e.deleted = 0 AND c.name LIKE 'Salar%' AND e.kind <> 'loan_repayment' AND e.date >= ? AND e.date < ?`).bind(first, next).first(),
     db.prepare('SELECT month FROM payroll WHERE month = ?').bind(month).first().catch(() => null),
   ]);
+  await db.prepare(PAY_HISTORY_SCHEMA).run();
+  const history = (await db.prepare('SELECT user_id, month, pay_type, monthly_salary, rate FROM pay_history WHERE month <= ?').bind(month).all()).results;
   const now = Date.now();
   const rows = new Map();
   for (const a of rec.results) {
@@ -29,7 +32,8 @@ export async function salaryEstimate(db, h, month) {
   }
   let hourly = 0, monthly = 0, assumed = 0, hours = 0;
   const list = [];
-  for (const p of people.results) {
+  for (const p0 of people.results) {
+    const p = payInMonth(p0, history, month);
     const r = rows.get(p.id) || { hours: 0, assumed: 0 };
     if (p.pay_type !== 'hourly' && p.pay_type !== 'monthly') continue;
     if (p.pay_type === 'monthly' && !p.active && !r.hours) continue; // someone who left: no paid days off

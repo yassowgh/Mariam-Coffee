@@ -89,7 +89,7 @@ export default function Statement({ ctx }) {
     if (firstExpense && firstExpense > months[0] + '-01') notes.push(ar ? `أول مصروف مسجّل (غير الإيجار) بتاريخ ${dayName(firstExpense, lang)}: الأيام قبله تظهر بمصاريف أقل من الحقيقة.` : `The first recorded expense (other than rent) is on ${dayName(firstExpense, lang)}: days before it show fewer costs than there really were.`);
     if (fig.rows.some((r) => r.partial)) notes.push(ar ? `${monthName(lastMonth, lang)} حتى ${dayName(model.maxDate, lang)} فقط (آخر بيانات من الكاشير).` : `${monthName(lastMonth, lang)} only up to ${dayName(model.maxDate, lang)} (the latest till data).`);
     const estTotal = estRecs.reduce((t, r) => t + r.amount, 0);
-    if (estTotal) notes.push(ar ? `الرواتب تشمل ${tl(estTotal)} مقدّرة من ساعات العمل (لم تُسجَّل بعد؛ الوردية بدون تسجيل خروج = 9 ساعات).` : `Salaries include ${tl(estTotal)} estimated from the hours worked (not recorded yet; a shift with no clock-out counts as 9 hours).`);
+    if (estTotal) notes.push(ar ? `الرواتب تشمل ${tl(estTotal)} مقدّرة من ساعات العمل (لم تُسجَّل بعد؛ الوردية بدون تسجيل خروج = 9 ساعات حتى الساعة 1 ليلاً).` : `Salaries include ${tl(estTotal)} estimated from the hours worked (not recorded yet; a shift with no clock-out counts as 9 hours, ending by 1:00 at night).`);
     if (fig.tot.notCost) notes.push(ar ? `سداد القروض (${tl(fig.tot.notCost)}) ليس مصروفاً ولم يُحسب.` : `Loan repayments (${tl(fig.tot.notCost)}) are not costs and are not counted.`);
     return { ...fig, days, notes, text: explain(fig, lang, { notes }), allRecs: [...records, ...estRecs] };
   }, [records, months, invoices, lang, est, useEst]);

@@ -63,6 +63,9 @@ export async function handleAccounting(ctx) {
     case 'salaries':
       need(me, 'manager', 'accountant');
       return salaries(ctx);
+    case 'salary-rate':
+      need(me, 'accountant');
+      return salaryRate(ctx);
     case 'documents':
       need(me, 'accountant');
       return documents(ctx, sub || null);
@@ -386,13 +389,49 @@ async function salaries({ request, env, me, h }) {
     db.prepare(`${SELECT} WHERE e.deleted = 0 AND ((e.date >= ? AND e.date < ?) OR (e.paid_date >= ? AND e.paid_date < ?))
       AND (e.kind = 'advance' OR e.employee_user_id IS NOT NULL OR (e.employee IS NOT NULL AND e.employee <> '') OR c.name LIKE 'Salar%')`).bind(first, next, first, next).all(),
   ]);
+  await db.prepare(PAY_HISTORY_SCHEMA).run();
+  const history = (await db.prepare('SELECT user_id, month, pay_type, monthly_salary, rate FROM pay_history ORDER BY user_id, month').all()).results;
   // a manager sees hours only: no pay, no payments
   const fin = h.has(me, 'accountant');
   const list = people.results.map((p) => ({ ...p, roles: (p.roles || '').split(','), ...(fin ? {} : { rate: null, monthly_salary: null }) }));
-  return h.json({ month, finance: fin, people: list, attendance: rec.results, shifts: sh.results, payments: fin ? pay.results : [] });
+  return h.json({ month, finance: fin, people: list, history: fin ? history : [], attendance: rec.results, shifts: sh.results, payments: fin ? pay.results : [] });
 }
 
-export const ACCOUNTING_ROUTES = [...INVOICE_ROUTES, 'ai-providers', 'cost-requests', 'categories', 'money-accounts', 'expenses', 'receipts', 'cost-summary', 'salaries', 'documents', 'finance-advice', 'finance-ask'];
+// Pay per month: a change applies from its month until the next change (months before keep the pay they had).
+export const PAY_HISTORY_SCHEMA = `CREATE TABLE IF NOT EXISTS pay_history (user_id INTEGER NOT NULL, month TEXT NOT NULL, pay_type TEXT,
+  monthly_salary REAL, rate REAL, set_by INTEGER, set_at TEXT, PRIMARY KEY (user_id, month))`;
+
+/** POST /api/salary-rate { user_id, month, pay_type, monthly_salary?, rate? } (owner, accountant); { remove: true } takes a month's change away. */
+async function salaryRate({ request, env, me, h }) {
+  const db = env.DB;
+  if (request.method !== 'POST') h.fail(405, 'Not allowed.');
+  await db.prepare(PAY_HISTORY_SCHEMA).run();
+  const b = await h.body(request);
+  const uid = Number(b.user_id);
+  const u = await db.prepare('SELECT id, name, pay_type, monthly_salary, rate FROM users WHERE id = ?').bind(uid).first();
+  if (!u) h.fail(404, 'Person not found.');
+  if (!h.isMonth(b.month)) h.fail(400, 'Choose the month it starts from.');
+  if ((await db.prepare('SELECT month FROM payroll WHERE month >= ? LIMIT 1').bind(b.month).first().catch(() => null))) h.fail(400, 'A month from then on is closed in Salaries: reopen it first, or choose a later month.');
+  if (b.remove) {
+    await db.prepare('DELETE FROM pay_history WHERE user_id = ? AND month = ?').bind(uid, b.month).run();
+  } else {
+    const type = ['monthly', 'hourly'].includes(b.pay_type) ? b.pay_type : h.fail(400, 'Choose monthly salary or per hour.');
+    const salary = type === 'monthly' ? Number(b.monthly_salary) : null, rate = type === 'hourly' ? Number(b.rate) : null;
+    if (type === 'monthly' && !(salary > 0)) h.fail(400, 'Type the monthly salary.');
+    if (type === 'hourly' && !(rate > 0)) h.fail(400, 'Type the hourly rate.');
+    await db.prepare(`INSERT INTO pay_history (user_id, month, pay_type, monthly_salary, rate, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, month) DO UPDATE SET pay_type = excluded.pay_type, monthly_salary = excluded.monthly_salary, rate = excluded.rate, set_by = excluded.set_by, set_at = excluded.set_at`)
+      .bind(uid, b.month, type, salary, rate, me.id, h.nowIso()).run();
+  }
+  // the person's current pay (Team) follows the latest change that has started
+  const cur = h.localParts().month;
+  const now = await db.prepare('SELECT pay_type, monthly_salary, rate FROM pay_history WHERE user_id = ? AND month <= ? ORDER BY month DESC LIMIT 1').bind(uid, cur).first();
+  if (now) await db.prepare('UPDATE users SET pay_type = ?, monthly_salary = coalesce(?, monthly_salary), rate = coalesce(?, rate) WHERE id = ?').bind(now.pay_type, now.monthly_salary, now.rate, uid).run();
+  await h.audit(db, me, 'salary.rate', { user: uid, month: b.month, pay_type: b.pay_type, monthly_salary: b.monthly_salary, rate: b.rate, remove: !!b.remove });
+  return h.json({ ok: true });
+}
+
+export const ACCOUNTING_ROUTES = [...INVOICE_ROUTES, 'ai-providers', 'cost-requests', 'categories', 'money-accounts', 'expenses', 'receipts', 'cost-summary', 'salaries', 'salary-rate', 'documents', 'finance-advice', 'finance-ask'];
 
 // ---------- expenses from free text (PDF, TXT, Word), read by AI ----------
 async function extract({ request, env, me, h }) {

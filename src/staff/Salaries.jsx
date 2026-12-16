@@ -1,10 +1,10 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hoursFmt, shiftHours, toLocal, todayLocal } from '../lib/api.js';
 import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money, money2, monthLabel } from '../format.js';
 
-import { NO_OUT_H as ASSUMED_H, STALE_H, dailyRate, hourRate, payFor, recordHours } from '../lib/pay.js';
-// pay: see lib/pay.js (monthly salary ÷ 360; + 4 paid days off a month; no clock-out = 9 h)
+import { NO_OUT_H as ASSUMED_H, STALE_H, dailyRate, hourRate, payFor, payInMonth, recordHours } from '../lib/pay.js';
+// pay: see lib/pay.js (monthly salary ÷ 360; + 4 paid days off a month; no clock-out = 9 h, ending by 1:00 at night)
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i').trim();
 
 /** Which staff member a payment belongs to: the linked account, else the full name, else a unique first name. */
@@ -27,6 +27,7 @@ export default function Salaries({ user }) {
   const [closed, setClosed] = useState(null); // the locked figures of a closed month
   const [pmsg, setPmsg] = useState(null);
   const [fix, setFix] = useState(null); // a clock record the owner is correcting
+  const [setPay, setSetPay] = useState(null); // the person whose pay is being set
   const owner = !!user?.roles.includes('owner');
   const reload = () => api('salaries?month=' + month).then(setData).catch((e) => setError(e.message));
   const loadClosed = () => api('payroll?month=' + month).then(setClosed).catch(() => setClosed({ closed: false }));
@@ -37,7 +38,8 @@ export default function Salaries({ user }) {
 
   const result = useMemo(() => {
     if (!data) return null;
-    const people = data.people;
+    // each person's pay in this month (a change made for a later month does not touch it)
+    const people = data.people.map((p) => payInMonth(p, data.history, month));
     const who = matcher(people);
     const now = Date.now();
     const rows = new Map();
@@ -94,7 +96,9 @@ export default function Salaries({ user }) {
   const money_ = (cols) => (finance ? cols : []);
   const columns = [
     { key: 'name', label: 'Employee', render: (r) => <button className="linklike" onClick={() => setOpen(open === r.key ? null : r.key)}>{r.name}</button>, csv: (r) => r.name },
-    ...money_([{ key: 'payType', label: 'Pay', fmt: (v, r) => (v === 'hourly' ? 'per hour' : v === 'monthly' ? `${money(r.p.monthly_salary)} / month` : 'not set') },
+    ...money_([{ key: 'payType', label: 'Pay', render: (r) => (<span style={{ whiteSpace: 'nowrap' }}>{r.payType === 'hourly' ? 'per hour' : r.payType === 'monthly' ? `${money(r.p.monthly_salary)} / month` : 'not set'}
+        {owner || finance ? <> <button className="btn small ghost" onClick={() => setSetPay(setPay?.key === r.key ? null : r)} disabled={!!closed?.closed} title={closed?.closed ? 'The month is closed' : 'Set the pay from a month'}>✎</button></> : null}</span>),
+        csv: (r) => (r.payType === 'monthly' ? r.p.monthly_salary : r.payType || '') },
       { key: 'hourly', label: 'Per hour', align: 'r', fmt: (v, r) => (r.payType ? money2(hourRate(r.p)) : '–'), csv: (r) => hourRate(r.p).toFixed(2) },
       { key: 'daily', label: 'Per day (9 h)', align: 'r', fmt: (v, r) => (r.payType ? money2(dailyRate(r.p)) : '–'), csv: (r) => dailyRate(r.p).toFixed(2) }]),
     { key: 'dayCount', label: 'Days', align: 'r', fmt: int, total: 'sum' },
@@ -103,7 +107,7 @@ export default function Salaries({ user }) {
     { key: 'offHours', label: 'Paid days off', align: 'r', fmt: (v, r) => (v ? `${(Math.round((r.offDays || v / 9) * 10) / 10)} days (${hoursFmt(v)})` : '–'), total: 'sum', title: '4 days × 9 h a month for monthly staff (share of the month so far)', csv: (r) => r.offHours.toFixed(2) },
     ...money_([{ key: 'workedPay', label: 'Pay for hours worked', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.workedPay == null ? '' : r.workedPay.toFixed(2)) },
       { key: 'offPay', label: 'Pay for days off', align: 'r', fmt: (v) => (v ? money2(v) : '–'), total: 'sum', csv: (r) => (r.offPay == null ? '' : r.offPay.toFixed(2)) }]),
-    { key: 'missing', label: 'No clock-out (9 h each)', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
+    { key: 'missing', label: 'No clock-out (up to 9 h, until 1:00)', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
     ...money_([{ key: 'gross', label: 'Salary earned (total)', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.gross == null ? '' : r.gross.toFixed(2)) },
     { key: 'advances', label: 'Advances', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.advances.toFixed(2) },
     { key: 'paid', label: 'Salary paid', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.paid.toFixed(2) },
@@ -142,7 +146,7 @@ export default function Salaries({ user }) {
       <div className="card">
         <div className="card-head">
           <div><h2>{finance ? 'Salaries' : 'Monthly hours'} · {monthLabel(month)}</h2>
-            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Pay = hours × hourly rate. Hours: worked (timesheets; a shift with no clock-out counts 9 hours), and for monthly staff 4 paid days off a month (36 h). Their hourly rate is the monthly salary ÷ 360. Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
+            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Pay = hours × hourly rate. Hours: worked (timesheets; a shift with no clock-out counts 9 hours but ends by 1:00 at night), and for monthly staff 4 paid days off a month (36 h). Their hourly rate is the monthly salary ÷ 360. Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
           <label className="field"><span>Month</span><select value={month} onChange={(e) => setMonth(e.target.value)}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</select></label>
         </div>
         {error && <div className="error" role="alert">{error}</div>}
@@ -157,6 +161,7 @@ export default function Salaries({ user }) {
           <DataTable columns={columns} rows={rows} defaultSort={{ key: 'name', dir: 'asc' }} exportName={`salaries-${month}`} footerNote={finance ? 'click a name for the details; “Still to pay” in red = the café still owes, green = paid more than earned' : 'click a name for the days worked'} />
         ) : <p className="muted">Nobody is on the payroll yet. In <b>Team</b>, edit a person and choose “Per hour” or “Monthly salary”.</p>}
       </div>
+      {setPay && finance && <SetPayForm person={setPay} month={month} history={(data?.history || []).filter((x) => x.user_id === setPay.p.id)} onClose={() => setSetPay(null)} onSaved={(t) => { setSetPay(null); setPmsg({ ok: true, text: t }); reload(); }} />}
       {detail && (
         <div className="grid two">
           <div className="card">
@@ -166,7 +171,7 @@ export default function Salaries({ user }) {
                 <thead><tr><th>Date</th><th>In</th><th>Out</th><th className="r">Hours</th>{owner && !closed?.closed && <th />}</tr></thead>
                 <tbody>{[...detail.records].sort((a, b) => (a.in_at < b.in_at ? -1 : 1)).map((a) => (
                   <Fragment key={a.in_at}><tr><td>{longDate(toLocal(a.in_at).date)}</td><td>{toLocal(a.in_at).time}</td><td>{a.out_at ? toLocal(a.out_at).time : <span className="down">missing</span>}</td>
-                    <td className="r num">{a.out_at ? hoursFmt((Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000) : Date.now() - Date.parse(a.in_at) > STALE_H * 3600000 ? `${ASSUMED_H}h (assumed)` : '–'}{a.edited_by ? ' ✎' : ''}</td>
+                    <td className="r num">{a.out_at ? hoursFmt((Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000) : Date.now() - Date.parse(a.in_at) > STALE_H * 3600000 ? `${hoursFmt(recordHours(a).hours)} (assumed)` : '–'}{a.edited_by ? ' ✎' : ''}</td>
                     {owner && !closed?.closed && a.id && <td><button className="btn small ghost" onClick={() => setFix(fix?.id === a.id ? null : a)}>{fix?.id === a.id ? 'Close' : 'Correct'}</button></td>}</tr>
                   {fix?.id === a.id && <tr><td colSpan={5}><FixTimes rec={a} onDone={() => { setFix(null); reload(); }} /></td></tr>}</Fragment>))}</tbody>
               </table></div>
@@ -261,6 +266,40 @@ export function FixTimes({ rec, onDone }) {
         <label className="field" style={{ flex: 1, minWidth: 180 }}><span>Reason (kept)</span><input value={f.note} onChange={set('note')} required maxLength={200} placeholder="e.g. forgot to clock out" /></label>
         <button className="btn small primary">Save</button>
       </div>
+      {err && <div className="banner bad"><span>{err}</span></div>}
+    </form>
+  );
+}
+
+/** Set a person's pay from a month on (it stays until the next change; earlier months keep their pay). */
+function SetPayForm({ person, month, history, onClose, onSaved }) {
+  const p = person.p;
+  const [f, setF] = useState({ month, pay_type: p.pay_type || 'monthly', monthly_salary: p.monthly_salary ?? '', rate: p.rate ?? '' });
+  const [err, setErr] = useState('');
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const ref = useRef(null);
+  useEffect(() => { ref.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, []);
+  async function save(e) {
+    e.preventDefault(); setErr('');
+    try { await api('salary-rate', { method: 'POST', body: { user_id: p.id, ...f } }); onSaved(`${person.name}: pay set from ${monthLabel(f.month)}.`); } catch (x) { setErr(x.message); }
+  }
+  async function remove(m) {
+    try { await api('salary-rate', { method: 'POST', body: { user_id: p.id, month: m, remove: true } }); onSaved(`${person.name}: the change from ${monthLabel(m)} was removed.`); } catch (x) { setErr(x.message); }
+  }
+  const rate = f.pay_type === 'monthly' ? (Number(f.monthly_salary) || 0) / 360 : Number(f.rate) || 0;
+  return (
+    <form ref={ref} className="card stack" onSubmit={save} style={{ borderColor: 'var(--accent)' }}>
+      <div className="card-head"><div><h2>Pay of {person.name}</h2><p>The pay applies from the month you choose until it is changed again; months before keep the pay they had. Closed months never change.</p></div><button type="button" className="btn small ghost" onClick={onClose}>Close</button></div>
+      <div className="form-grid">
+        <label className="field"><span>From the month</span><input type="month" value={f.month} onChange={set('month')} required /></label>
+        <label className="field"><span>Paid</span><select value={f.pay_type} onChange={set('pay_type')}><option value="monthly">Monthly salary (+ 4 paid days off)</option><option value="hourly">Per hour</option></select></label>
+        {f.pay_type === 'monthly'
+          ? <label className="field"><span>Monthly salary (TL)</span><input inputMode="decimal" value={f.monthly_salary} onChange={set('monthly_salary')} required /></label>
+          : <label className="field"><span>Hourly rate (TL)</span><input inputMode="decimal" value={f.rate} onChange={set('rate')} required /></label>}
+      </div>
+      <p className="muted" style={{ margin: 0, fontSize: 13 }}>= {money2(rate)} per hour · {money2(rate * 9)} per day (9 h){f.pay_type === 'monthly' ? ` · 4 days off = ${money2(rate * 36)} a month` : ''}</p>
+      {history.length > 0 && <div style={{ fontSize: 13 }}><b>Changes so far:</b> {history.map((x) => <span key={x.month} className="pill" style={{ marginInlineEnd: 4 }}>from {monthLabel(x.month)}: {x.pay_type === 'monthly' ? `${money(x.monthly_salary)} / month` : `${money2(x.rate)} / hour`} <button type="button" className="linklike" onClick={() => remove(x.month)} title="Remove this change">✕</button></span>)}</div>}
+      <div><button className="btn primary">Save</button></div>
       {err && <div className="banner bad"><span>{err}</span></div>}
     </form>
   );

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { FixTimes } from './Salaries.jsx';
 import { api, hoursFmt, toLocal, todayLocal } from '../lib/api.js';
 import { longDate, money2 } from '../format.js';
-import { DAY_H, MONTH_HOURS, NO_OUT_H, OFF_DAYS, payFor, recordHours } from '../lib/pay.js';
+import { DAY_H, MONTH_HOURS, NO_OUT_H, OFF_DAYS, payForRange, recordHours } from '../lib/pay.js';
 
 // Team → My hours & pay: each person sees their own clock-ins and clock-outs and the pay they earned for a period
 // they choose (the same rule as the Salaries page, lib/pay.js).
@@ -34,10 +34,15 @@ export default function MyPay({ user, person = null, canEdit = false }) {
     const rows = d.records.map((a) => ({ ...a, ...recordHours(a, now) }));
     const worked = rows.reduce((t, r) => t + r.hours, 0);
     const days = new Set(rows.filter((r) => !r.open).map((r) => toLocal(r.in_at).date)).size;
-    return { rows, worked, days, assumed: rows.filter((r) => r.assumed).length, ...payFor(d.pay || {}, worked, d.from, d.to, d.today) };
+    // each month at the pay it had (pay can change from one month to the next)
+    const byMonth = {};
+    for (const r of rows) { const m = toLocal(r.in_at).date.slice(0, 7); byMonth[m] = (byMonth[m] || 0) + r.hours; }
+    const pay = payForRange(d.pay || {}, d.history, byMonth, d.from, d.to, d.today);
+    const rateOf = (r) => payForRange(d.pay || {}, d.history, {}, toLocal(r.in_at).date, toLocal(r.in_at).date, d.today).rate || 0;
+    return { rows: rows.map((r) => ({ ...r, rate: rateOf(r) })), worked, days, assumed: rows.filter((r) => r.assumed).length, ...pay };
   }, [d]);
 
-  const p = d?.pay; // null: hours only (a manager without finance)
+  const p = sum?.pay || d?.pay; // the pay of the last month chosen; null: hours only (a manager without finance)
   return (
     <div className="stack">
       <div className="card">
@@ -57,7 +62,7 @@ export default function MyPay({ user, person = null, canEdit = false }) {
       {!d ? !err && <div className="card"><p className="muted" style={{ margin: 0 }}>Loading…</p></div> : (
         <>
           <div className="kpis">
-            <div className="card kpi"><div className="label">Hours worked</div><div className="value">{hoursFmt(sum.worked)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.days} day{sum.days === 1 ? '' : 's'}{sum.assumed ? ` · ${sum.assumed} without clock-out (${NO_OUT_H} h each)` : ''}</div></div>
+            <div className="card kpi"><div className="label">Hours worked</div><div className="value">{hoursFmt(sum.worked)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.days} day{sum.days === 1 ? '' : 's'}{sum.assumed ? ` · ${sum.assumed} without clock-out (up to ${NO_OUT_H} h, until 1:00)` : ''}</div></div>
             {p?.pay_type === 'monthly' && <div className="card kpi"><div className="label">Paid days off</div><div className="value">{(Math.round(sum.offDays * 10) / 10).toLocaleString('en-US')} days</div><div className="muted" style={{ fontSize: 12.5 }}>{hoursFmt(sum.off)} = {money2(sum.offPay || 0)} · {OFF_DAYS} days × {DAY_H} h a month (share of the dates chosen)</div></div>}
             {p && <div className="card kpi"><div className="label">Rate</div><div className="value">{p.pay_type ? `${money2(sum.daily)} / day` : '–'}</div><div className="muted" style={{ fontSize: 12.5 }}>{p.pay_type ? `${money2(sum.rate)} / hour × ${DAY_H} h` : ''}{p.pay_type === 'monthly' ? ` · ${money2(p.monthly_salary)} a month ÷ ${MONTH_HOURS}` : p.pay_type === 'hourly' ? '' : 'not set yet: ask a manager'}</div></div>}
             {p && <div className="card kpi"><div className="label">Pay earned</div><div className="value">{sum.gross == null ? '–' : money2(sum.gross)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.gross == null ? '' : `worked ${money2(sum.workedPay)}${sum.offPay ? ` + days off ${money2(sum.offPay)}` : ''}`} · before advances and payments</div></div>}
@@ -75,7 +80,7 @@ export default function MyPay({ user, person = null, canEdit = false }) {
                     <td>{toLocal(r.in_at).time}</td>
                     <td>{r.out_at ? toLocal(r.out_at).time : r.open ? <span className="pill">working now</span> : <span className="down">missing</span>}</td>
                     <td className="r num">{r.open ? '–' : hoursFmt(r.hours)}{r.assumed ? ' (assumed)' : ''}</td>
-                    {p?.pay_type && <td className="r num">{r.open ? '–' : money2(r.hours * sum.rate)}</td>}
+                    {p?.pay_type && <td className="r num">{r.open ? '–' : money2(r.hours * r.rate)}</td>}
                     <td className="muted" style={{ fontSize: 12.5 }}>{r.edited_by ? `corrected${r.note ? ': ' + r.note : ''}` : ''}</td>
                     {canEdit && <td><button className="btn small ghost" onClick={() => setFix(fix === r.id ? null : r.id)}>{fix === r.id ? 'Close' : 'Correct'}</button></td>}
                   </tr>
