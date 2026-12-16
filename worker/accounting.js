@@ -386,8 +386,8 @@ async function salaries({ request, env, me, h }) {
     db.prepare('SELECT id, name, username, roles, active, rate, pay_type, monthly_salary, start_date FROM users').all(),
     db.prepare('SELECT id, user_id, in_at, out_at, edited_by, note FROM attendance WHERE in_at >= ? AND in_at < ?').bind(fromIso, toIso).all(),
     db.prepare('SELECT user_id, date, start, end FROM shifts WHERE date >= ? AND date < ?').bind(first, next).all(),
-    db.prepare(`${SELECT} WHERE e.deleted = 0 AND ((e.date >= ? AND e.date < ?) OR (e.paid_date >= ? AND e.paid_date < ?))
-      AND (e.kind = 'advance' OR e.employee_user_id IS NOT NULL OR (e.employee IS NOT NULL AND e.employee <> '') OR c.name LIKE 'Salar%')`).bind(first, next, first, next).all(),
+    db.prepare(`${SELECT} WHERE e.deleted = 0 AND coalesce(NULLIF(e.date, ''), e.paid_date) >= ? AND coalesce(NULLIF(e.date, ''), e.paid_date) < ?
+      AND (e.kind = 'advance' OR e.employee_user_id IS NOT NULL OR (e.employee IS NOT NULL AND e.employee <> '') OR c.name LIKE 'Salar%')`).bind(first, next).all(),
   ]);
   await db.prepare(PAY_HISTORY_SCHEMA).run();
   const history = (await db.prepare('SELECT user_id, month, pay_type, monthly_salary, rate FROM pay_history ORDER BY user_id, month').all()).results;
