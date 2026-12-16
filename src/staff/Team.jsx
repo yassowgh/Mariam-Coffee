@@ -171,7 +171,7 @@ function Editor({ edit, setEdit, roleChoices, self, finance, onSaved }) {
             <button type="button" aria-pressed={!edit.pay_type} onClick={() => set({ pay_type: null })}>Not on payroll</button>
           </div></div>}
         {finance && edit.pay_type === 'hourly' && <label className="field"><span>Hourly rate (TL)</span><input inputMode="decimal" value={edit.rate ?? ''} onChange={(e) => set({ rate: e.target.value })} /></label>}
-        {finance && edit.pay_type === 'monthly' && <label className="field"><span>Monthly salary (TL; hourly rate = salary ÷ 360, paid by hours worked + 4 days off)</span><input inputMode="decimal" value={edit.monthly_salary ?? ''} onChange={(e) => set({ monthly_salary: e.target.value })} /></label>}
+        {finance && edit.pay_type === 'monthly' && <label className="field"><span>Monthly salary (TL; hourly rate = salary ÷ 270, paid by hours worked + 4 days off)</span><input inputMode="decimal" value={edit.monthly_salary ?? ''} onChange={(e) => set({ monthly_salary: e.target.value })} /></label>}
         {finance && <label className="field"><span>Start date (paid days off count from it in the month they joined)</span><input type="date" value={edit.start_date || ''} onChange={(e) => set({ start_date: e.target.value })} /></label>}
         <label className="field"><span>Email (for the welcome email)</span><input type="email" value={edit.email || ''} onChange={(e) => set({ email: e.target.value.trim() })} maxLength={120} /></label>
         <label className="field"><span>Phone (optional)</span><input type="tel" value={edit.phone} onChange={(e) => set({ phone: e.target.value })} maxLength={30} /></label>

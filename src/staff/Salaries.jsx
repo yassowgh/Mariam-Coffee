@@ -3,8 +3,8 @@ import { api, hoursFmt, shiftHours, toLocal, todayLocal } from '../lib/api.js';
 import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money, money2, monthLabel } from '../format.js';
 
-import { NO_OUT_H as ASSUMED_H, STALE_H, dailyRate, hourRate, payFor, payInMonth, recordHours } from '../lib/pay.js';
-// pay: see lib/pay.js (monthly salary ÷ 360; + 4 paid days off a month; no clock-out = 9 h, ending by 1:00 at night)
+import { MONTH_HOURS, NO_OUT_H as ASSUMED_H, STALE_H, dailyRate, hourRate, payFor, payInMonth, recordHours } from '../lib/pay.js';
+// pay: see lib/pay.js (monthly salary ÷ 270 (30 days × 9 h); + 4 paid days off a month; no clock-out = 9 h, ending by 1:00 at night)
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i').trim();
 
 /** Which staff member a payment belongs to: the linked account, else the full name, else a unique first name. */
@@ -146,7 +146,7 @@ export default function Salaries({ user }) {
       <div className="card">
         <div className="card-head">
           <div><h2>{finance ? 'Salaries' : 'Monthly hours'} · {monthLabel(month)}</h2>
-            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Pay = hours × hourly rate. Hours: worked (timesheets; a shift with no clock-out counts 9 hours but ends by 1:00 at night), and for monthly staff 4 paid days off a month (36 h). Their hourly rate is the monthly salary ÷ 360. Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
+            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Pay = hours × hourly rate. Hours: worked (timesheets; a shift with no clock-out counts 9 hours but ends by 1:00 at night), and for monthly staff 4 paid days off a month (36 h). Their hourly rate is the monthly salary ÷ 270 (30 days × 9 hours). Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
           <label className="field"><span>Month</span><select value={month} onChange={(e) => setMonth(e.target.value)}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</select></label>
         </div>
         {error && <div className="error" role="alert">{error}</div>}
@@ -211,7 +211,7 @@ export default function Salaries({ user }) {
 function payslip(r, month, closed) {
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const m2 = (v) => (v == null ? '–' : money2(v));
-  const pay = r.payType === 'hourly' ? `${m2(r.p.rate)} per hour / بالساعة` : r.payType === 'monthly' ? `${m2(r.p.monthly_salary)} per month ÷ 360 = ${m2(hourRate(r.p))} per hour / شهرياً` : '–';
+  const pay = r.payType === 'hourly' ? `${m2(r.p.rate)} per hour / بالساعة` : r.payType === 'monthly' ? `${m2(r.p.monthly_salary)} per month ÷ 270 = ${m2(hourRate(r.p))} per hour / شهرياً` : '–';
   const line = (en, ar, v, strong) => `<tr><td>${en}<br><span class="ar">${ar}</span></td><td class="v">${strong ? `<b>${v}</b>` : v}</td></tr>`;
   const pays = (r.payments || []).map((p) => `<tr><td>${esc(p.date || '')}</td><td>${esc(p.name)}${p.kind === 'advance' ? ' (advance / سلفة)' : ''}</td><td>${p.status === 'paid' ? 'paid / مدفوع' : 'planned / مخطط'}</td><td class="v">${m2(p.amount + (p.fees || 0))}</td></tr>`).join('');
   const status = closed?.closed ? `Closed ${esc((closed.closed_at || '').slice(0, 10))} / مغلق` : 'Not closed yet / غير مغلق بعد';
@@ -286,7 +286,7 @@ function SetPayForm({ person, month, history, onClose, onSaved }) {
   async function remove(m) {
     try { await api('salary-rate', { method: 'POST', body: { user_id: p.id, month: m, remove: true } }); onSaved(`${person.name}: the change from ${monthLabel(m)} was removed.`); } catch (x) { setErr(x.message); }
   }
-  const rate = f.pay_type === 'monthly' ? (Number(f.monthly_salary) || 0) / 360 : Number(f.rate) || 0;
+  const rate = f.pay_type === 'monthly' ? (Number(f.monthly_salary) || 0) / MONTH_HOURS : Number(f.rate) || 0;
   return (
     <form ref={ref} className="card stack" onSubmit={save} style={{ borderColor: 'var(--accent)' }}>
       <div className="card-head"><div><h2>Pay of {person.name}</h2><p>The pay applies from the month you choose until it is changed again; months before keep the pay they had. Closed months never change.</p></div><button type="button" className="btn small ghost" onClick={onClose}>Close</button></div>
