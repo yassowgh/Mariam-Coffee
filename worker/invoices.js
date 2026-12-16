@@ -229,6 +229,12 @@ export async function readInvoiceDoc(env, db, { images = [], text = '', ocr = fa
       throw Object.assign(e, { status: 502 });
     }
     const inv = clean(r.out);
+    // a bank slip's amount in words wins over a misread figure (photo or AI)
+    if (text) {
+      const { wordsAmount } = await import('./slipReader.js');
+      const w = wordsAmount(text);
+      if (w && inv.total && Math.floor(inv.total) !== w) { inv.notes = [inv.notes, `Amount corrected from ${inv.total} to ${w} (written in words on the slip).`].filter(Boolean).join(' '); inv.total = w; }
+    }
     // a second invoice with the same supplier + number (or same supplier, date and total) is probably a duplicate
     const dup = inv.supplier ? await db.prepare(`SELECT i.id, i.date, i.total, i.invoice_no FROM invoices i JOIN expenses e ON e.id = i.expense_id
       WHERE e.deleted = 0 AND lower(i.supplier) = lower(?) AND ((? <> '' AND i.invoice_no = ?) OR (i.date = ? AND abs(i.total - ?) < 0.01)) LIMIT 1`)

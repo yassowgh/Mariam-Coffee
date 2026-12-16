@@ -56,13 +56,40 @@ function amountOf(text) {
   return null;
 }
 
+// Turkish bank slips print the amount in words too ("Yalnız YüzKırkSekizBinBeşYüz TL"): a check on the figure,
+// which a photo can misread (148.500 read as 48.500).
+const ONES = { bir: 1, iki: 2, uc: 3, dort: 4, bes: 5, alti: 6, yedi: 7, sekiz: 8, dokuz: 9 };
+const TENS = { on: 10, yirmi: 20, otuz: 30, kirk: 40, elli: 50, altmis: 60, yetmis: 70, seksen: 80, doksan: 90 };
+export function wordsAmount(text) {
+  const m = String(text || '').match(/yaln[ıiIİ]z\s*([a-zçğıöşüA-ZÇĞİÖŞÜ\s]+?)\s*(?:tl|türk lirası|turk lirasi|lira)\b/i);
+  if (!m) return null;
+  const w = m[1].toLocaleLowerCase('tr').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').replace(/\s+/g, '');
+  const words = [...Object.keys(ONES), ...Object.keys(TENS), 'yuz', 'bin', 'milyon'].sort((a, b) => b.length - a.length);
+  let total = 0, group = 0, num = 0, i = 0, any = false;
+  while (i < w.length) {
+    const k = words.find((x) => w.startsWith(x, i));
+    if (!k) break; // kuruş or something else: stop
+    i += k.length; any = true;
+    if (ONES[k]) num += ONES[k];
+    else if (TENS[k]) num += TENS[k];
+    else if (k === 'yuz') { group += (num || 1) * 100; num = 0; }
+    else if (k === 'bin') { total += ((group + num) || 1) * 1000; group = 0; num = 0; }
+    else if (k === 'milyon') { total += ((group + num) || 1) * 1e6; group = 0; num = 0; }
+  }
+  const v = total + group + num;
+  return any && v > 0 ? v : null;
+}
+
 export function parseSlip(text) {
   const t = String(text || '');
   if (t.replace(/\s/g, '').length < 80) return null;
   const tax = /VERG[İI] DA[İI]RES[İI] ÖDEME ALINDISI|TAX OFFICE PAYMENT RECEIPT/i.test(t);
   const slip = tax || /e-?Dekont|\bDEKONT\b|FAST G[ÖO]NDER|HESAPTAN FAST|Para Transferi|Havale|\bEFT\b|FATURA TAHS[İI]LATI|Fatura Ödemesi/i.test(t);
   if (!slip) return null;
-  const total = amountOf(t), date = dateOf(t);
+  let total = amountOf(t);
+  const date = dateOf(t);
+  const inWords = wordsAmount(t);
+  if (inWords && (!total || Math.floor(total) !== inWords)) total = inWords + (total ? Math.round((total % 1) * 100) / 100 : 0);
   if (!total || !date) return null;
   let supplier, payer, desc = null;
   if (tax) {
