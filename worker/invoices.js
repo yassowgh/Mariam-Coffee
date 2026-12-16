@@ -229,6 +229,18 @@ export async function readInvoiceDoc(env, db, { images = [], text = '', ocr = fa
       throw Object.assign(e, { status: 502 });
     }
     const inv = clean(r.out);
+    // a date far from today is a misread year (2020, 2028) or day/month swapped (05.12 read as 12 May): the nearest
+    // real date (this or last year, as read or swapped) not after tomorrow is used
+    if (/^\d{4}-\d{2}-\d{2}$/.test(inv.date || '')) {
+      const now = Date.now(), d = inv.date, [, mo, da] = d.split('-').map(Number);
+      const far = (x) => Date.parse(x) > now + 2 * 86400e3 || Date.parse(x) < now - 120 * 86400e3;
+      if (far(d)) {
+        const y = new Date().getUTCFullYear(), opts = [];
+        for (const yy of [y, y - 1]) for (const [m2, d2] of [[mo, da], [da, mo]]) if (m2 >= 1 && m2 <= 12 && d2 >= 1 && d2 <= 31) opts.push(`${yy}-${String(m2).padStart(2, '0')}-${String(d2).padStart(2, '0')}`);
+        const best = opts.filter((x) => !far(x)).sort((a, b) => Math.abs(Date.parse(a) - now) - Math.abs(Date.parse(b) - now))[0];
+        if (best) { inv.notes = [inv.notes, `Date corrected from ${d} to ${best} (misread).`].filter(Boolean).join(' '); inv.date = best; }
+      }
+    }
     // a bank slip's amount in words wins over a misread figure (photo or AI)
     if (text) {
       const { wordsAmount } = await import('./slipReader.js');
