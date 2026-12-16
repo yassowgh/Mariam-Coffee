@@ -58,16 +58,16 @@ export default function MyPay({ user, person = null, canEdit = false }) {
         <>
           <div className="kpis">
             <div className="card kpi"><div className="label">Hours worked</div><div className="value">{hoursFmt(sum.worked)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.days} day{sum.days === 1 ? '' : 's'}{sum.assumed ? ` · ${sum.assumed} without clock-out (${NO_OUT_H} h each)` : ''}</div></div>
-            {p?.pay_type === 'monthly' && <div className="card kpi"><div className="label">Paid days off</div><div className="value">{hoursFmt(sum.off)}</div><div className="muted" style={{ fontSize: 12.5 }}>{OFF_DAYS} days × {DAY_H} h a month, for the part of the month chosen</div></div>}
-            {p && <div className="card kpi"><div className="label">Hourly rate</div><div className="value">{p.pay_type ? money2(sum.rate) : '–'}</div><div className="muted" style={{ fontSize: 12.5 }}>{p.pay_type === 'monthly' ? `${money2(p.monthly_salary)} a month ÷ ${MONTH_HOURS}` : p.pay_type === 'hourly' ? 'per hour' : 'not set yet: ask a manager'}</div></div>}
-            {p && <div className="card kpi"><div className="label">Pay earned</div><div className="value">{sum.gross == null ? '–' : money2(sum.gross)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.gross == null ? '' : `${hoursFmt(sum.paidHours)} × ${money2(sum.rate)}`} · before advances and payments</div></div>}
+            {p?.pay_type === 'monthly' && <div className="card kpi"><div className="label">Paid days off</div><div className="value">{(Math.round(sum.offDays * 10) / 10).toLocaleString('en-US')} days</div><div className="muted" style={{ fontSize: 12.5 }}>{hoursFmt(sum.off)} = {money2(sum.offPay || 0)} · {OFF_DAYS} days × {DAY_H} h a month (share of the dates chosen)</div></div>}
+            {p && <div className="card kpi"><div className="label">Rate</div><div className="value">{p.pay_type ? `${money2(sum.daily)} / day` : '–'}</div><div className="muted" style={{ fontSize: 12.5 }}>{p.pay_type ? `${money2(sum.rate)} / hour × ${DAY_H} h` : ''}{p.pay_type === 'monthly' ? ` · ${money2(p.monthly_salary)} a month ÷ ${MONTH_HOURS}` : p.pay_type === 'hourly' ? '' : 'not set yet: ask a manager'}</div></div>}
+            {p && <div className="card kpi"><div className="label">Pay earned</div><div className="value">{sum.gross == null ? '–' : money2(sum.gross)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.gross == null ? '' : `worked ${money2(sum.workedPay)}${sum.offPay ? ` + days off ${money2(sum.offPay)}` : ''}`} · before advances and payments</div></div>}
           </div>
 
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Clock-ins {longDate(d.from)} – {longDate(d.to)}</h3>
             {!sum.rows.length ? <p className="muted" style={{ margin: 0 }}>No clock-ins in these dates.</p> : (
               <div className="table-wrap"><table>
-                <thead><tr><th>Date</th><th>In</th><th>Out</th><th className="r">Hours</th><th>Note</th>{canEdit && <th />}</tr></thead>
+                <thead><tr><th>Date</th><th>In</th><th>Out</th><th className="r">Hours</th>{p?.pay_type && <th className="r">Pay</th>}<th>Note</th>{canEdit && <th />}</tr></thead>
                 <tbody>{sum.rows.map((r) => (
                   <Fragment key={r.id}>
                   <tr>
@@ -75,10 +75,11 @@ export default function MyPay({ user, person = null, canEdit = false }) {
                     <td>{toLocal(r.in_at).time}</td>
                     <td>{r.out_at ? toLocal(r.out_at).time : r.open ? <span className="pill">working now</span> : <span className="down">missing</span>}</td>
                     <td className="r num">{r.open ? '–' : hoursFmt(r.hours)}{r.assumed ? ' (assumed)' : ''}</td>
+                    {p?.pay_type && <td className="r num">{r.open ? '–' : money2(r.hours * sum.rate)}</td>}
                     <td className="muted" style={{ fontSize: 12.5 }}>{r.edited_by ? `corrected${r.note ? ': ' + r.note : ''}` : ''}</td>
                     {canEdit && <td><button className="btn small ghost" onClick={() => setFix(fix === r.id ? null : r.id)}>{fix === r.id ? 'Close' : 'Correct'}</button></td>}
                   </tr>
-                  {canEdit && fix === r.id && <tr><td colSpan={6}><FixTimes rec={r} onDone={() => { setFix(null); reload(); }} /></td></tr>}
+                  {canEdit && fix === r.id && <tr><td colSpan={7}><FixTimes rec={r} onDone={() => { setFix(null); reload(); }} /></td></tr>}
                   </Fragment>
                 ))}</tbody>
               </table></div>

@@ -15,6 +15,9 @@ export function hourRate(p) {
   return Number(p?.rate) || 0;
 }
 
+/** Pay for one 9-hour day. */
+export const dailyRate = (p) => hourRate(p) * DAY_H;
+
 /** Hours of one clock record: its length, or 9 h when the clock-out is missing for more than 16 hours (null while still open). */
 export function recordHours(a, now = Date.now()) {
   if (a.out_at) return { hours: (Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600e3, assumed: false };
@@ -44,5 +47,6 @@ export function payFor(p, worked, from, to, today) {
   const rate = hourRate(p);
   const off = paidOffHours(p, from, to, today);
   const paidHours = worked + off;
-  return { rate, worked, off, paidHours, gross: p?.pay_type === 'monthly' || p?.pay_type === 'hourly' ? paidHours * rate : null };
+  const paid = p?.pay_type === 'monthly' || p?.pay_type === 'hourly';
+  return { rate, daily: rate * DAY_H, worked, off, offDays: off / DAY_H, offPay: paid ? off * rate : null, workedPay: paid ? worked * rate : null, paidHours, gross: paid ? paidHours * rate : null };
 }

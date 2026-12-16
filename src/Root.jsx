@@ -44,6 +44,7 @@ const AREAS = [
   ['attendance', 'Timesheets', ['manager']],
   ['team', 'Team', ['manager', 'accountant']],
   ['salaries', 'Salaries', ['manager', 'accountant']],
+  ['teampay', 'Team salaries', ['manager', 'accountant']],
   ['website', 'Website', []],
   ['settings', 'Settings', []],
 ];
@@ -53,14 +54,14 @@ const GROUPS = [
   ['sales', 'Sales', [['reports', 'Sales reports'], ['customers', 'Customers'], ['tillchecks', 'Deleted orders (till)']]],
   ['money', 'Money', [['topay', 'To pay'], ['accounting', 'Costs & invoices'], ['suppliers', 'Suppliers'], ['salaries', 'Salaries'], ['finance', 'Reports & P&L'], ['issues', 'To fix']]],
   ['stock', 'Stock', [['inventory', 'Stock'], ['purchases', 'Purchase requests'], ['productcosts', 'Product costs']]],
-  ['team', 'Team', [['clock', 'Clock in / out'], ['mypay', 'My hours & pay'], ['schedule', 'Schedule'], ['attendance', 'Timesheets'], ['team', 'People']]],
+  ['team', 'Team', [['clock', 'Clock in / out'], ['mypay', 'My hours & pay'], ['schedule', 'Schedule'], ['attendance', 'Timesheets'], ['team', 'People'], ['teampay', 'Team salaries']]],
   ['settings', 'Settings', [['settings', 'Settings'], ['website', 'Website']]],
 ];
 const groupOf = (k) => GROUPS.find(([, , tabs]) => tabs.some(([a]) => a === k));
 // owner: everything; accountant: sales, accounting, salaries; manager: schedule, timesheets, team, salaries; barista: clock
 // a manager who is not an accountant sees hours, not salaries
 const allowed = (user) => AREAS.filter(([, , roles]) => hasRole(user, ...roles))
-  .map(([k, label, roles]) => [k, k === 'salaries' && !hasRole(user, 'accountant') ? 'Monthly hours' : label, roles]);
+  .map(([k, label, roles]) => [k, (k === 'salaries' || k === 'teampay') && !hasRole(user, 'accountant') ? 'Team hours' : label, roles]);
 
 /** Signs people in and shows only the parts of the site their role allows. */
 export default function Root() {
@@ -161,7 +162,7 @@ export default function Root() {
   const list = allowed(user);
   const can = new Set(list.map(([k]) => k));
   // the groups this person may open, each with only the sub-tabs they may open
-  const groups = GROUPS.map(([g, label, tabs]) => [g, label, tabs.filter(([a]) => can.has(a)).map(([a, l]) => [a, a === 'salaries' && !hasRole(user, 'accountant') ? 'Monthly hours' : l])]).filter(([, , t]) => t.length);
+  const groups = GROUPS.map(([g, label, tabs]) => [g, label, tabs.filter(([a]) => can.has(a)).map(([a, l]) => [a, (a === 'salaries' || a === 'teampay') && !hasRole(user, 'accountant') ? 'Team hours' : l])]).filter(([, , t]) => t.length);
   const cur = groupOf(area)?.[0];
   const subTabs = groups.find(([g]) => g === cur)?.[2] || [];
   const areas = classic ? (list.length > 1 ? (
@@ -204,7 +205,7 @@ export default function Root() {
   const sub = subTabs.find(([k]) => k === area)?.[1];
   const title = classic ? (list.find(([k]) => k === area)?.[1] || 'Mariam Coffee') : [groups.find(([g]) => g === cur)?.[1], sub].filter(Boolean).join(' · ') || 'Mariam Coffee';
   if (area === 'reports') return <App shell={shell} />;
-  const View = { clock: Clock, accounting: Accounting, finance: Finance, inventory: Inventory, customers: Customers, purchases: Purchases, tillchecks: TillChecks, mypay: MyPay, issues: Issues, topay: ToPay, suppliers: Suppliers, productcosts: ProductCosts, salaries: Salaries, schedule: Schedule, attendance: Attendance, team: Team, website: WebsiteEditor, settings: Settings }[area];
+  const View = { clock: Clock, accounting: Accounting, finance: Finance, inventory: Inventory, customers: Customers, purchases: Purchases, tillchecks: TillChecks, mypay: MyPay, issues: Issues, topay: ToPay, suppliers: Suppliers, productcosts: ProductCosts, salaries: Salaries, teampay: Salaries, schedule: Schedule, attendance: Attendance, team: Team, website: WebsiteEditor, settings: Settings }[area];
   return (
     <>
       <Header title={`Mariam Coffee · ${title}`} subtitle={`Signed in as ${user.name}`} areas={areas} account={account} />

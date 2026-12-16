@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import MyPay from './MyPay.jsx';
 import { api, ROLE_LABELS } from '../lib/api.js';
-import { money, longDate } from '../format.js';
+import { money, money2, longDate } from '../format.js';
+import { dailyRate, hourRate } from '../lib/pay.js';
 
 const ROLE_HELP = {
   owner: 'super admin: everything, adds and removes any account, uploads sales files',
@@ -89,7 +90,7 @@ export default function Team({ user }) {
                     <td><i className="dot" style={{ background: p.color || 'var(--series-1)' }} /><button className="linklike" onClick={() => setHoursOf(hoursOf?.id === p.id ? null : p)} title="Working hours">{p.name}</button>{!p.active && <span className="pill" style={{ marginLeft: 6 }}>removed</span>}</td>
                     <td>@{p.username}</td>
                     <td>{p.roles.map((r) => ROLE_LABELS[r]).join(', ')}</td>
-                    {finance && <td className="r num">{p.pay_type === 'monthly' ? `${money(p.monthly_salary)} / month (${money((p.monthly_salary || 0) / 360)} / h)` : p.pay_type === 'hourly' || p.rate != null ? `${money(p.rate)} / hour` : '–'}</td>}
+                    {finance && <td className="r num">{p.pay_type === 'monthly' ? <>{money(p.monthly_salary)} / month<div className="faint" style={{ fontSize: 12 }}>{money2(hourRate(p))} / h · {money2(dailyRate(p))} / day</div></> : p.pay_type === 'hourly' || p.rate != null ? <>{money(p.rate)} / hour<div className="faint" style={{ fontSize: 12 }}>{money2((p.rate || 0) * 9)} / day (9 h)</div></> : '–'}</td>}
                     <td>{p.email ? <a href={`mailto:${p.email}`}>{p.email}</a> : '–'}{p.mustChange && <span className="pill warn" style={{ marginLeft: 6 }} title="Has not chosen their own password yet">not signed in yet</span>}</td>
                     <td>{p.phone ? <a href={`tel:${p.phone}`}>{p.phone}</a> : '–'}</td>
                     <td>{longDate(p.created_at.slice(0, 10))}</td>
@@ -99,7 +100,6 @@ export default function Team({ user }) {
                       {canEdit && p.id !== user.id && <button className="btn small ghost" onClick={() => toggleActive(p)}>{p.active ? 'Remove' : 'Bring back'}</button>}
                     </td>
                   </tr>
-                  {hoursOf?.id === p.id && <tr><td colSpan={finance ? 8 : 7} style={{ background: 'var(--surface-2, transparent)' }}><MyPay user={user} person={p} canEdit={canEdit} /></td></tr>}
                   </Fragment>
                 ))}
                 {!shown.length && <tr><td colSpan={finance ? 8 : 7} className="muted" style={{ textAlign: 'center', padding: 20 }}>Nobody yet. Add the first person.</td></tr>}
@@ -108,6 +108,7 @@ export default function Team({ user }) {
           </div>
         )}
       </div>
+      {hoursOf && <HoursCard key={hoursOf.id} user={user} person={hoursOf} canEdit={canEdit} onClose={() => setHoursOf(null)} />}
     </div>
   );
 }
@@ -190,5 +191,17 @@ function Editor({ edit, setEdit, roleChoices, self, finance, onSaved }) {
       {err && <div className="error" role="alert">{err}</div>}
       <button className="btn primary big" type="submit" style={{ marginTop: 12 }}>{isNew ? 'Create account' : 'Save'}</button>
     </form>
+  );
+}
+
+/** A person's hours (and pay for finance), under the team list; scrolled into view when opened. */
+function HoursCard({ user, person, canEdit, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => { ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, []);
+  return (
+    <div ref={ref} className="stack">
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}><button className="btn small ghost" onClick={onClose}>Close {person.name}</button></div>
+      <MyPay user={user} person={person} canEdit={canEdit} />
+    </div>
   );
 }

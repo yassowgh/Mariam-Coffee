@@ -3,7 +3,7 @@ import { api, hoursFmt, shiftHours, toLocal, todayLocal } from '../lib/api.js';
 import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money, money2, monthLabel } from '../format.js';
 
-import { NO_OUT_H as ASSUMED_H, STALE_H, hourRate, payFor, recordHours } from '../lib/pay.js';
+import { NO_OUT_H as ASSUMED_H, STALE_H, dailyRate, hourRate, payFor, recordHours } from '../lib/pay.js';
 // pay: see lib/pay.js (monthly salary ÷ 360; + 4 paid days off a month; no clock-out = 9 h)
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i').trim();
 
@@ -78,7 +78,7 @@ export default function Salaries({ user }) {
     const last = `${month}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`;
     const list = [...rows.values()].map((r) => {
       const pay = payFor(r.p, r.hours, `${month}-01`, last, todayLocal());
-      return { ...r, dayCount: r.days.size, offHours: pay.off, paidHours: pay.paidHours, gross: pay.gross, balance: pay.gross == null ? null : pay.gross - r.advances - r.paid };
+      return { ...r, dayCount: r.days.size, offHours: pay.off, offDays: pay.offDays, offPay: pay.offPay, workedPay: pay.workedPay, hourly: pay.rate, daily: pay.daily, paidHours: pay.paidHours, gross: pay.gross, balance: pay.gross == null ? null : pay.gross - r.advances - r.paid };
     });
     return { list, others: [...others.values()] };
   }, [data, month]);
@@ -94,13 +94,17 @@ export default function Salaries({ user }) {
   const money_ = (cols) => (finance ? cols : []);
   const columns = [
     { key: 'name', label: 'Employee', render: (r) => <button className="linklike" onClick={() => setOpen(open === r.key ? null : r.key)}>{r.name}</button>, csv: (r) => r.name },
-    ...money_([{ key: 'payType', label: 'Paid', fmt: (v, r) => (v === 'hourly' ? `${money(r.p.rate)} / hour` : v === 'monthly' ? `${money(r.p.monthly_salary)} / month ÷ 360 = ${money2(hourRate(r.p))} / hour` : 'not set') }]),
+    ...money_([{ key: 'payType', label: 'Pay', fmt: (v, r) => (v === 'hourly' ? 'per hour' : v === 'monthly' ? `${money(r.p.monthly_salary)} / month` : 'not set') },
+      { key: 'hourly', label: 'Per hour', align: 'r', fmt: (v, r) => (r.payType ? money2(hourRate(r.p)) : '–'), csv: (r) => hourRate(r.p).toFixed(2) },
+      { key: 'daily', label: 'Per day (9 h)', align: 'r', fmt: (v, r) => (r.payType ? money2(dailyRate(r.p)) : '–'), csv: (r) => dailyRate(r.p).toFixed(2) }]),
     { key: 'dayCount', label: 'Days', align: 'r', fmt: int, total: 'sum' },
     { key: 'schedH', label: 'Scheduled', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.schedH.toFixed(2) },
     { key: 'hours', label: 'Worked', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.hours.toFixed(2) },
-    { key: 'offHours', label: 'Paid days off', align: 'r', fmt: (v) => (v ? hoursFmt(v) : '–'), total: 'sum', title: '4 days × 9 h a month for monthly staff (share of the month so far)', csv: (r) => r.offHours.toFixed(2) },
+    { key: 'offHours', label: 'Paid days off', align: 'r', fmt: (v, r) => (v ? `${(Math.round((r.offDays || v / 9) * 10) / 10)} days (${hoursFmt(v)})` : '–'), total: 'sum', title: '4 days × 9 h a month for monthly staff (share of the month so far)', csv: (r) => r.offHours.toFixed(2) },
+    ...money_([{ key: 'workedPay', label: 'Pay for hours worked', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.workedPay == null ? '' : r.workedPay.toFixed(2)) },
+      { key: 'offPay', label: 'Pay for days off', align: 'r', fmt: (v) => (v ? money2(v) : '–'), total: 'sum', csv: (r) => (r.offPay == null ? '' : r.offPay.toFixed(2)) }]),
     { key: 'missing', label: 'No clock-out (9 h each)', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
-    ...money_([{ key: 'gross', label: 'Salary earned', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.gross == null ? '' : r.gross.toFixed(2)) },
+    ...money_([{ key: 'gross', label: 'Salary earned (total)', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.gross == null ? '' : r.gross.toFixed(2)) },
     { key: 'advances', label: 'Advances', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.advances.toFixed(2) },
     { key: 'paid', label: 'Salary paid', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.paid.toFixed(2) },
     { key: 'balance', label: 'Still to pay', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', cls: (r) => (r.balance > 0.5 ? 'down' : r.balance < -0.5 ? 'up' : ''), csv: (r) => (r.balance == null ? '' : r.balance.toFixed(2)) },
