@@ -4,7 +4,7 @@ import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money, money2, monthLabel } from '../format.js';
 
 import { NO_OUT_H as ASSUMED_H, STALE_H, hourRate, payFor, recordHours } from '../lib/pay.js';
-// pay: see lib/pay.js (monthly salary ÷ 270 h; + 4 paid days off a month; no clock-out = 9 h)
+// pay: see lib/pay.js (monthly salary ÷ 360; + 4 paid days off a month; no clock-out = 9 h)
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i').trim();
 
 /** Which staff member a payment belongs to: the linked account, else the full name, else a unique first name. */
@@ -94,7 +94,7 @@ export default function Salaries({ user }) {
   const money_ = (cols) => (finance ? cols : []);
   const columns = [
     { key: 'name', label: 'Employee', render: (r) => <button className="linklike" onClick={() => setOpen(open === r.key ? null : r.key)}>{r.name}</button>, csv: (r) => r.name },
-    ...money_([{ key: 'payType', label: 'Paid', fmt: (v, r) => (v === 'hourly' ? `${money(r.p.rate)} / hour` : v === 'monthly' ? `${money(r.p.monthly_salary)} / month (30 × 9 h) = ${money2(hourRate(r.p))} / hour` : 'not set') }]),
+    ...money_([{ key: 'payType', label: 'Paid', fmt: (v, r) => (v === 'hourly' ? `${money(r.p.rate)} / hour` : v === 'monthly' ? `${money(r.p.monthly_salary)} / month ÷ 360 = ${money2(hourRate(r.p))} / hour` : 'not set') }]),
     { key: 'dayCount', label: 'Days', align: 'r', fmt: int, total: 'sum' },
     { key: 'schedH', label: 'Scheduled', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.schedH.toFixed(2) },
     { key: 'hours', label: 'Worked', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.hours.toFixed(2) },
@@ -138,7 +138,7 @@ export default function Salaries({ user }) {
       <div className="card">
         <div className="card-head">
           <div><h2>{finance ? 'Salaries' : 'Monthly hours'} · {monthLabel(month)}</h2>
-            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Pay = hours × hourly rate. Hours: worked (timesheets; a shift with no clock-out counts 9 hours), and for monthly staff 4 paid days off a month (36 h). Their hourly rate is the monthly salary ÷ 270 hours (30 days × 9 hours). Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
+            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Pay = hours × hourly rate. Hours: worked (timesheets; a shift with no clock-out counts 9 hours), and for monthly staff 4 paid days off a month (36 h). Their hourly rate is the monthly salary ÷ 360. Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
           <label className="field"><span>Month</span><select value={month} onChange={(e) => setMonth(e.target.value)}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</select></label>
         </div>
         {error && <div className="error" role="alert">{error}</div>}
@@ -202,7 +202,7 @@ export default function Salaries({ user }) {
 function payslip(r, month, closed) {
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const m2 = (v) => (v == null ? '–' : money2(v));
-  const pay = r.payType === 'hourly' ? `${m2(r.p.rate)} per hour / بالساعة` : r.payType === 'monthly' ? `${m2(r.p.monthly_salary)} per month (30 × 9 h) = ${m2(hourRate(r.p))} per hour / شهرياً` : '–';
+  const pay = r.payType === 'hourly' ? `${m2(r.p.rate)} per hour / بالساعة` : r.payType === 'monthly' ? `${m2(r.p.monthly_salary)} per month ÷ 360 = ${m2(hourRate(r.p))} per hour / شهرياً` : '–';
   const line = (en, ar, v, strong) => `<tr><td>${en}<br><span class="ar">${ar}</span></td><td class="v">${strong ? `<b>${v}</b>` : v}</td></tr>`;
   const pays = (r.payments || []).map((p) => `<tr><td>${esc(p.date || '')}</td><td>${esc(p.name)}${p.kind === 'advance' ? ' (advance / سلفة)' : ''}</td><td>${p.status === 'paid' ? 'paid / مدفوع' : 'planned / مخطط'}</td><td class="v">${m2(p.amount + (p.fees || 0))}</td></tr>`).join('');
   const status = closed?.closed ? `Closed ${esc((closed.closed_at || '').slice(0, 10))} / مغلق` : 'Not closed yet / غير مغلق بعد';

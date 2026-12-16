@@ -51,7 +51,7 @@ export default function MyPay({ user }) {
           <div className="kpis">
             <div className="card kpi"><div className="label">Hours worked</div><div className="value">{hoursFmt(sum.worked)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.days} day{sum.days === 1 ? '' : 's'}{sum.assumed ? ` · ${sum.assumed} without clock-out (${NO_OUT_H} h each)` : ''}</div></div>
             {p.pay_type === 'monthly' && <div className="card kpi"><div className="label">Paid days off</div><div className="value">{hoursFmt(sum.off)}</div><div className="muted" style={{ fontSize: 12.5 }}>{OFF_DAYS} days × {DAY_H} h a month, for the part of the month chosen</div></div>}
-            <div className="card kpi"><div className="label">Hourly rate</div><div className="value">{p.pay_type ? money2(sum.rate) : '–'}</div><div className="muted" style={{ fontSize: 12.5 }}>{p.pay_type === 'monthly' ? `${money2(p.monthly_salary)} a month ÷ ${MONTH_HOURS} h (30 days × ${DAY_H} h)` : p.pay_type === 'hourly' ? 'per hour' : 'not set yet: ask a manager'}</div></div>
+            <div className="card kpi"><div className="label">Hourly rate</div><div className="value">{p.pay_type ? money2(sum.rate) : '–'}</div><div className="muted" style={{ fontSize: 12.5 }}>{p.pay_type === 'monthly' ? `${money2(p.monthly_salary)} a month ÷ ${MONTH_HOURS}` : p.pay_type === 'hourly' ? 'per hour' : 'not set yet: ask a manager'}</div></div>
             <div className="card kpi"><div className="label">Pay earned</div><div className="value">{sum.gross == null ? '–' : money2(sum.gross)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.gross == null ? '' : `${hoursFmt(sum.paidHours)} × ${money2(sum.rate)}`} · before advances and payments</div></div>
           </div>
 

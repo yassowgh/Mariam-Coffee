@@ -86,7 +86,7 @@ export default function Team({ user }) {
                     <td><i className="dot" style={{ background: p.color || 'var(--series-1)' }} />{p.name}{!p.active && <span className="pill" style={{ marginLeft: 6 }}>removed</span>}</td>
                     <td>@{p.username}</td>
                     <td>{p.roles.map((r) => ROLE_LABELS[r]).join(', ')}</td>
-                    {finance && <td className="r num">{p.pay_type === 'monthly' ? `${money(p.monthly_salary)} / month (${money((p.monthly_salary || 0) / 234)} / h)` : p.pay_type === 'hourly' || p.rate != null ? `${money(p.rate)} / hour` : '–'}</td>}
+                    {finance && <td className="r num">{p.pay_type === 'monthly' ? `${money(p.monthly_salary)} / month (${money((p.monthly_salary || 0) / 360)} / h)` : p.pay_type === 'hourly' || p.rate != null ? `${money(p.rate)} / hour` : '–'}</td>}
                     <td>{p.email ? <a href={`mailto:${p.email}`}>{p.email}</a> : '–'}{p.mustChange && <span className="pill warn" style={{ marginLeft: 6 }} title="Has not chosen their own password yet">not signed in yet</span>}</td>
                     <td>{p.phone ? <a href={`tel:${p.phone}`}>{p.phone}</a> : '–'}</td>
                     <td>{longDate(p.created_at.slice(0, 10))}</td>
@@ -165,7 +165,7 @@ function Editor({ edit, setEdit, roleChoices, self, finance, onSaved }) {
             <button type="button" aria-pressed={!edit.pay_type} onClick={() => set({ pay_type: null })}>Not on payroll</button>
           </div></div>}
         {finance && edit.pay_type === 'hourly' && <label className="field"><span>Hourly rate (TL)</span><input inputMode="decimal" value={edit.rate ?? ''} onChange={(e) => set({ rate: e.target.value })} /></label>}
-        {finance && edit.pay_type === 'monthly' && <label className="field"><span>Monthly salary (TL, for 26 days × 9 h; paid by hours worked)</span><input inputMode="decimal" value={edit.monthly_salary ?? ''} onChange={(e) => set({ monthly_salary: e.target.value })} /></label>}
+        {finance && edit.pay_type === 'monthly' && <label className="field"><span>Monthly salary (TL; hourly rate = salary ÷ 360, paid by hours worked + 4 days off)</span><input inputMode="decimal" value={edit.monthly_salary ?? ''} onChange={(e) => set({ monthly_salary: e.target.value })} /></label>}
         <label className="field"><span>Email (for the welcome email)</span><input type="email" value={edit.email || ''} onChange={(e) => set({ email: e.target.value.trim() })} maxLength={120} /></label>
         <label className="field"><span>Phone (optional)</span><input type="tel" value={edit.phone} onChange={(e) => set({ phone: e.target.value })} maxLength={30} /></label>
         <div className="field"><span>Colour on the schedule</span>

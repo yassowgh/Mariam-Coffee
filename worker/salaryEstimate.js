@@ -1,5 +1,5 @@
 // Salaries as a cost, estimated every day from the timesheets (before the month is closed in Salaries):
-//   the same rule as the Salaries page (src/lib/pay.js): hours × hourly rate; monthly staff at salary ÷ 270 h,
+//   the same rule as the Salaries page (src/lib/pay.js): hours × hourly rate; monthly staff at salary ÷ 360,
 //   plus 4 paid days off a month; a shift with no clock-out (older than 16 h) counts as 9 hours
 // "extra" is what is not in the costs yet: the estimate minus the salary costs already recorded for the month
 // (0 once the month is closed: closing makes the salary bills).
