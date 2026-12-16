@@ -3,6 +3,7 @@ import MyPay from './MyPay.jsx';
 import { api, ROLE_LABELS } from '../lib/api.js';
 import { money, money2, longDate } from '../format.js';
 import { dailyRate, hourRate } from '../lib/pay.js';
+import { RequestsList } from './TimeRequests.jsx';
 
 const ROLE_HELP = {
   owner: 'super admin: everything, adds and removes any account, uploads sales files',
@@ -67,6 +68,7 @@ export default function Team({ user }) {
 
   return (
     <div className="stack">
+      <RequestsList />
       <div className="card">
         <div className="card-head">
           <div><h2>{owner ? 'Team and accounts' : 'Baristas'}</h2><p>Each person signs in with their own username and password. {owner ? 'One person can have several roles.' : 'You can add and remove baristas.'}</p></div>

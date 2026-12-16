@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { addDaysLocal, api, distFmt, dowOf, hoursFmt, shiftHours, shiftRange, toLocal, todayLocal, weekStart , tzName } from '../lib/api.js';
 import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money } from '../format.js';
+import { RequestsList } from './TimeRequests.jsx';
 
 const GRACE_MIN = 5; // minutes late / early that still count as on time
 const STALE_H = 16;
@@ -115,6 +116,7 @@ export default function Attendance({ user }) {
 
   return (
     <div className="stack">
+      <RequestsList />
       <div className="card">
         <div className="card-head">
           <div><h2>Attendance</h2><p>Scheduled shifts compared with clock-in and clock-out. On time = within {GRACE_MIN} minutes. Times are shown in <b>{tzName()}</b> (change it with 🕒 at the top).</p></div>

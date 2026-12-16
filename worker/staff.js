@@ -21,7 +21,7 @@ import { PRODUCT_COST_ROUTES, handleProductCosts } from './productCosts.js';
 //   manager    adds/removes baristas, plans shifts, sees and corrects attendance, salaries
 //   barista    sees their own shifts, clocks in and out at the café
 import { PLANNER_ROUTES, handlePlanner } from './planner.js';
-import { EMAIL_ROUTES, PUBLIC_EMAIL_ROUTES, handleEmail, handlePublicEmail, notify, sendWelcome } from './email.js';
+import { EMAIL_ROUTES, PUBLIC_EMAIL_ROUTES, handleEmail, handlePublicEmail, notify, sendMany, sendWelcome } from './email.js';
 import { TEAM_ROUTES, TEAM_SCHEMA, handleTeam } from './team.js';
 import { ACCOUNTING_ROUTES, ACCOUNTING_SCHEMA, DEFAULT_ACCOUNTS, EXPENSE_COLUMNS, handleAccounting } from './accounting.js';
 import { COOKIE, SESSION_DAYS, hashPassword, newToken, readCookie, sessionCookie, sha256Hex, verifyPassword } from './auth.js';
@@ -500,6 +500,82 @@ function parseLocal(date, time, what) {
   return localToIso(date, time);
 }
 
+// ---------- clock-time change requests ----------
+// A barista asks to change a clock record (or add a missing shift) with a reason; a manager or the owner approves
+// (the record is changed, marked with who approved it) or rejects it. Managers and the owner get an email.
+//   GET  /api/attendance-requests            mine; a manager / the owner: everyone's (pending first)
+//   POST /api/attendance-requests            { attendance_id?, in_date, in_time, out_date?, out_time?, note }
+//   POST /api/attendance-requests/<id>       { action: 'approve' | 'reject' | 'cancel', reply? }
+const REQ_SCHEMA = `CREATE TABLE IF NOT EXISTS attendance_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+  attendance_id INTEGER, in_at TEXT NOT NULL, out_at TEXT, note TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL, decided_by INTEGER, decided_at TEXT, reply TEXT)`;
+async function attendanceRequests(request, env, me, sub, h) {
+  const db = env.DB;
+  need(me);
+  await db.prepare(REQ_SCHEMA).run();
+  const m = request.method;
+  const boss = has(me, 'manager');
+  if (m === 'GET') {
+    const { results } = await db.prepare(`SELECT r.*, u.name AS user_name, d.name AS decided_name, a.in_at AS cur_in, a.out_at AS cur_out
+      FROM attendance_requests r JOIN users u ON u.id = r.user_id LEFT JOIN users d ON d.id = r.decided_by LEFT JOIN attendance a ON a.id = r.attendance_id
+      ${boss ? '' : 'WHERE r.user_id = ?'} ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END, r.created_at DESC LIMIT 200`).bind(...(boss ? [] : [me.id])).all();
+    return json({ requests: results, canDecide: boss });
+  }
+  if (m !== 'POST') fail(405, 'Not allowed.');
+  const b = await body(request);
+  const id = sub && /^\d+$/.test(sub) ? Number(sub) : null;
+  if (!id) {
+    const note = str(b.note, 300);
+    if (!note) fail(400, 'Write why the time should change.');
+    const inAt = parseLocal(b.in_date, b.in_time, 'clock-in');
+    const outAt = b.out_time ? parseLocal(b.out_date || b.in_date, b.out_time, 'clock-out') : null;
+    if (outAt && outAt <= inAt) fail(400, 'Clock-out must be after clock-in.');
+    let attId = null;
+    if (b.attendance_id) {
+      const a = await db.prepare('SELECT id, user_id FROM attendance WHERE id = ?').bind(Number(b.attendance_id)).first();
+      if (!a || a.user_id !== me.id) fail(404, 'That clock record is not yours.');
+      attId = a.id;
+    }
+    const r = await db.prepare('INSERT INTO attendance_requests (user_id, attendance_id, in_at, out_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(me.id, attId, inAt, outAt, note, nowIso()).run();
+    await audit(db, me, 'attendance.request', { id: r.meta.last_row_id, attendance_id: attId });
+    // tell the managers and the owner
+    try {
+      const to = (await db.prepare("SELECT email FROM users WHERE active = 1 AND email IS NOT NULL AND email <> '' AND (roles LIKE '%manager%' OR roles LIKE '%owner%') AND id <> ?").bind(me.id).all()).results.map((u) => u.email);
+      const t = (iso) => { const x = localParts(iso); return `${x.date} ${x.time}`; };
+      if (to.length) await sendMany(env, h, to, `Mariam Coffee: ${me.name} asks to ${attId ? 'change a clock time' : 'add a missing shift'}`,
+        `${me.name} asks to ${attId ? 'change a clock record' : 'add a shift'}: in ${t(inAt)}${outAt ? `, out ${t(outAt)}` : ''}.\n\nReason: ${note}\n\nApprove or reject it in Team → Timesheets (Requests):\nhttps://mariamcoffeeshop.com/management/staff`);
+    } catch { /* the request is saved anyway */ }
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  const r = await db.prepare('SELECT * FROM attendance_requests WHERE id = ?').bind(id).first();
+  if (!r) fail(404, 'Request not found.');
+  if (r.status !== 'pending') fail(400, 'This request was already ' + r.status + '.');
+  if (b.action === 'cancel') {
+    if (r.user_id !== me.id) fail(403, 'Only the person who asked can cancel it.');
+    await db.prepare("UPDATE attendance_requests SET status = 'cancelled', decided_at = ? WHERE id = ?").bind(nowIso(), id).run();
+    return json({ ok: true });
+  }
+  if (!boss) fail(403, 'Only a manager or the owner can decide.');
+  const now = nowIso();
+  if (b.action === 'reject') {
+    await db.prepare("UPDATE attendance_requests SET status = 'rejected', decided_by = ?, decided_at = ?, reply = ? WHERE id = ?").bind(me.id, now, str(b.reply, 300) || null, id).run();
+  } else if (b.action === 'approve') {
+    const note = `Request approved by ${me.name}: ${r.note}`.slice(0, 200);
+    if (r.attendance_id) {
+      const a = await db.prepare('SELECT * FROM attendance WHERE id = ?').bind(r.attendance_id).first();
+      if (!a) fail(404, 'The clock record is gone.');
+      await db.prepare('UPDATE attendance SET in_at = ?, out_at = ?, note = ?, edited_by = ?, edited_at = ? WHERE id = ?').bind(r.in_at, r.out_at, note, me.id, now, a.id).run();
+      await audit(db, me, 'attendance.update', { id: a.id, before: { in: a.in_at, out: a.out_at }, after: { in: r.in_at, out: r.out_at }, request: id });
+    } else {
+      const x = await db.prepare('INSERT INTO attendance (user_id, in_at, out_at, note, edited_by, edited_at) VALUES (?, ?, ?, ?, ?, ?)').bind(r.user_id, r.in_at, r.out_at, note, me.id, now).run();
+      await audit(db, me, 'attendance.create', { id: x.meta.last_row_id, user_id: r.user_id, request: id });
+    }
+    await db.prepare("UPDATE attendance_requests SET status = 'approved', decided_by = ?, decided_at = ?, reply = ? WHERE id = ?").bind(me.id, now, str(b.reply, 300) || null, id).run();
+  } else fail(400, 'Unknown action.');
+  return json({ ok: true });
+}
+
 // ---------- settings & activity (owner) ----------
 async function site(request, env, me) {
   const db = env.DB;
@@ -590,6 +666,7 @@ export async function handleStaff(request, env, path, passwordOk) {
         if ((sub === 'in' || sub === 'out') && m === 'POST') return await clock(request, env, me, sub);
         break;
       case 'attendance': return await attendance(request, env, me, idOf(sub));
+      case 'attendance-requests': return await attendanceRequests(request, env, me, sub, h);
       case 'site': return await site(request, env, me);
       case 'upload-token': {
         // the POS computer's key for uploading the sales database (shown once)
@@ -666,4 +743,4 @@ export async function handleStaff(request, env, path, passwordOk) {
   }
 }
 
-export const STAFF_ROUTES = [...ISSUE_ROUTES, ...TOPAY_ROUTES, ...SUPPLIER_ROUTES, ...PRODUCT_COST_ROUTES, ...SHEET_ROUTES, ...INTEGRATION_ROUTES, ...DRIVE_ROUTES, ...TILL_ROUTES, ...PURCHASE_ROUTES, ...LOYALTY_ROUTES, ...INVENTORY_ROUTES, ...PLANNER_ROUTES, ...ACCOUNTING_ROUTES, ...EMAIL_ROUTES, ...PUBLIC_EMAIL_ROUTES, ...TEAM_ROUTES, 'login', 'logout', 'me', 'users', 'shifts', 'clock', 'attendance', 'site', 'activity', 'upload-token', 'server-errors', 'my-pay'];
+export const STAFF_ROUTES = [...ISSUE_ROUTES, ...TOPAY_ROUTES, ...SUPPLIER_ROUTES, ...PRODUCT_COST_ROUTES, ...SHEET_ROUTES, ...INTEGRATION_ROUTES, ...DRIVE_ROUTES, ...TILL_ROUTES, ...PURCHASE_ROUTES, ...LOYALTY_ROUTES, ...INVENTORY_ROUTES, ...PLANNER_ROUTES, ...ACCOUNTING_ROUTES, ...EMAIL_ROUTES, ...PUBLIC_EMAIL_ROUTES, ...TEAM_ROUTES, 'login', 'logout', 'me', 'users', 'shifts', 'clock', 'attendance', 'site', 'activity', 'upload-token', 'server-errors', 'my-pay', 'attendance-requests'];
