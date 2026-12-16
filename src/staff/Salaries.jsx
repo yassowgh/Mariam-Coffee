@@ -104,14 +104,14 @@ export default function Salaries({ user }) {
     { key: 'dayCount', label: 'Days', align: 'r', fmt: int, total: 'sum' },
     { key: 'schedH', label: 'Scheduled', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.schedH.toFixed(2) },
     { key: 'hours', label: 'Worked', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.hours.toFixed(2) },
-    { key: 'offHours', label: 'Paid days off', align: 'r', fmt: (v, r) => (v ? `${(Math.round((r.offDays || v / 9) * 10) / 10)} days (${hoursFmt(v)})` : '–'), total: 'sum', title: '4 days × 9 h a month for monthly staff (share of the month so far)', csv: (r) => r.offHours.toFixed(2) },
-    ...money_([{ key: 'workedPay', label: 'Pay for hours worked', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.workedPay == null ? '' : r.workedPay.toFixed(2)) },
-      { key: 'offPay', label: 'Pay for days off', align: 'r', fmt: (v) => (v ? money2(v) : '–'), total: 'sum', csv: (r) => (r.offPay == null ? '' : r.offPay.toFixed(2)) }]),
     { key: 'missing', label: 'No clock-out (up to 9 h, until 1:00)', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
+    { key: 'offHours', label: 'Paid leave (days off)', align: 'r', fmt: (v, r) => (v ? `${(Math.round((r.offDays || v / 9) * 10) / 10)} days (${hoursFmt(v)})` : '–'), total: 'sum', title: '4 days × 9 h a month for monthly staff (share of the month so far)', csv: (r) => r.offHours.toFixed(2) },
+    ...money_([{ key: 'workedPay', label: 'Pay for hours worked', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.workedPay == null ? '' : r.workedPay.toFixed(2)) },
+      { key: 'offPay', label: 'Paid leave (TL)', align: 'r', fmt: (v) => (v ? money2(v) : '–'), total: 'sum', csv: (r) => (r.offPay == null ? '' : r.offPay.toFixed(2)) }]),
     ...money_([{ key: 'gross', label: 'Salary earned (total)', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.gross == null ? '' : r.gross.toFixed(2)) },
     { key: 'advances', label: 'Advances', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.advances.toFixed(2) },
     { key: 'paid', label: 'Salary paid', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.paid.toFixed(2) },
-    { key: 'balance', label: 'Still to pay', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', cls: (r) => (r.balance > 0.5 ? 'down' : r.balance < -0.5 ? 'up' : ''), csv: (r) => (r.balance == null ? '' : r.balance.toFixed(2)) },
+    { key: 'balance', label: 'Remaining to pay', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', cls: (r) => (r.balance > 0.5 ? 'down' : r.balance < -0.5 ? 'up' : ''), csv: (r) => (r.balance == null ? '' : r.balance.toFixed(2)) },
     { key: 'planned', label: 'Planned payments', align: 'r', fmt: (v) => (v ? money2(v) : '–'), total: 'sum' },
     { key: 'slip', label: 'Payslip', render: (r) => (r.gross == null ? null : (
       <span style={{ display: 'flex', gap: 2 }}>
@@ -158,7 +158,7 @@ export default function Salaries({ user }) {
         )}
         {pmsg && <div className={'banner ' + (pmsg.ok ? 'ok' : 'bad')} role="status"><span>{pmsg.text}</span><button className="btn small ghost" onClick={() => setPmsg(null)} aria-label="Dismiss">✕</button></div>}
         {!rows ? <p className="muted">Loading…</p> : rows.length ? (
-          <DataTable columns={columns} rows={rows} defaultSort={{ key: 'name', dir: 'asc' }} exportName={`salaries-${month}`} footerNote={finance ? 'click a name for the details; “Still to pay” in red = the café still owes, green = paid more than earned' : 'click a name for the days worked'} />
+          <DataTable columns={columns} rows={rows} defaultSort={{ key: 'name', dir: 'asc' }} exportName={`salaries-${month}`} footerNote={finance ? 'click a name for the details; “Remaining to pay” = earned − advances − salary paid: red = the café still owes, green (minus) = paid more than earned' : 'click a name for the days worked'} />
         ) : <p className="muted">Nobody is on the payroll yet. In <b>Team</b>, edit a person and choose “Per hour” or “Monthly salary”.</p>}
       </div>
       {setPay && finance && <SetPayForm person={setPay} month={month} history={(data?.history || []).filter((x) => x.user_id === setPay.p.id)} onClose={() => setSetPay(null)} onSaved={(t) => { setSetPay(null); setPmsg({ ok: true, text: t }); reload(); }} />}
