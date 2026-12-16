@@ -9,7 +9,7 @@ export async function tmpOps(request, env) {
     for (const r of b.records || []) {
       const clash = await db.prepare('SELECT id FROM attendance WHERE user_id = ? AND in_at < ? AND coalesce(out_at, in_at) > ?')
         .bind(r.user_id, r.out_at || new Date(Date.parse(r.in_at) + 9 * 3600e3).toISOString(), r.in_at).first();
-      if (clash) {
+      if (clash && !r.force) {
         // the system has the shift but no clock-out: the chat's clock-out fills it (marked)
         const open = await db.prepare('SELECT id, note FROM attendance WHERE id = ? AND out_at IS NULL').bind(clash.id).first();
         if (open && r.out_at) {
