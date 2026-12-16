@@ -618,6 +618,19 @@ export async function handleStaff(request, env, path, passwordOk) {
         break;
       }
       case 'activity': return await activity(request, env, me);
+      case 'my-pay': {
+        // a person's own clock-ins and pay for a period they choose (from / to, local dates)
+        need(me);
+        const url = new URL(request.url);
+        const today = localParts().date;
+        const from = isDate(url.searchParams.get('from')) ? url.searchParams.get('from') : today.slice(0, 8) + '01';
+        const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to') : today;
+        if (to < from) fail(400, 'The end date is before the start.');
+        const { results } = await env.DB.prepare('SELECT id, in_at, out_at, edited_by, note FROM attendance WHERE user_id = ? AND in_at >= ? AND in_at < ? ORDER BY in_at')
+          .bind(me.id, localToIso(from, '00:00'), localToIso(addDaysIso(to, 1), '00:00')).all();
+        return json({ from, to, today, now: nowIso(), records: results,
+          pay: { pay_type: me.pay_type || null, rate: me.rate ?? null, monthly_salary: me.monthly_salary ?? null } });
+      }
       case 'server-errors': {
         // the last server errors (owner): what went wrong, where (Cloudflare location, country) and when
         need(me, 'owner');
@@ -642,4 +655,4 @@ export async function handleStaff(request, env, path, passwordOk) {
   }
 }
 
-export const STAFF_ROUTES = [...ISSUE_ROUTES, ...TOPAY_ROUTES, ...SUPPLIER_ROUTES, ...PRODUCT_COST_ROUTES, ...SHEET_ROUTES, ...INTEGRATION_ROUTES, ...DRIVE_ROUTES, ...TILL_ROUTES, ...PURCHASE_ROUTES, ...LOYALTY_ROUTES, ...INVENTORY_ROUTES, ...PLANNER_ROUTES, ...ACCOUNTING_ROUTES, ...EMAIL_ROUTES, ...PUBLIC_EMAIL_ROUTES, ...TEAM_ROUTES, 'login', 'logout', 'me', 'users', 'shifts', 'clock', 'attendance', 'site', 'activity', 'upload-token', 'server-errors'];
+export const STAFF_ROUTES = [...ISSUE_ROUTES, ...TOPAY_ROUTES, ...SUPPLIER_ROUTES, ...PRODUCT_COST_ROUTES, ...SHEET_ROUTES, ...INTEGRATION_ROUTES, ...DRIVE_ROUTES, ...TILL_ROUTES, ...PURCHASE_ROUTES, ...LOYALTY_ROUTES, ...INVENTORY_ROUTES, ...PLANNER_ROUTES, ...ACCOUNTING_ROUTES, ...EMAIL_ROUTES, ...PUBLIC_EMAIL_ROUTES, ...TEAM_ROUTES, 'login', 'logout', 'me', 'users', 'shifts', 'clock', 'attendance', 'site', 'activity', 'upload-token', 'server-errors', 'my-pay'];

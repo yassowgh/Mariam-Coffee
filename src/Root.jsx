@@ -23,11 +23,13 @@ import TableTools from './components/TableTools.jsx';
 import Suppliers from './staff/Suppliers.jsx';
 import ToPay from './staff/ToPay.jsx';
 import ProductCosts from './staff/ProductCosts.jsx';
+import MyPay from './staff/MyPay.jsx';
 
 // [key, label, roles allowed (owner always)]
 const AREAS = [
   ['reports', 'Sales reports', ['manager', 'accountant']],
   ['clock', 'Clock in / out', ['barista']],
+  ['mypay', 'My hours & pay', ['barista', 'manager', 'accountant']],
   ['customers', 'Customers', ['barista', 'manager', 'accountant']],
   ['accounting', 'Accounting', ['accountant']],
   ['finance', 'Finance', ['accountant']],
@@ -51,7 +53,7 @@ const GROUPS = [
   ['sales', 'Sales', [['reports', 'Sales reports'], ['customers', 'Customers'], ['tillchecks', 'Deleted orders (till)']]],
   ['money', 'Money', [['topay', 'To pay'], ['accounting', 'Costs & invoices'], ['suppliers', 'Suppliers'], ['salaries', 'Salaries'], ['finance', 'Reports & P&L'], ['issues', 'To fix']]],
   ['stock', 'Stock', [['inventory', 'Stock'], ['purchases', 'Purchase requests'], ['productcosts', 'Product costs']]],
-  ['team', 'Team', [['clock', 'Clock in / out'], ['schedule', 'Schedule'], ['attendance', 'Timesheets'], ['team', 'People']]],
+  ['team', 'Team', [['clock', 'Clock in / out'], ['mypay', 'My hours & pay'], ['schedule', 'Schedule'], ['attendance', 'Timesheets'], ['team', 'People']]],
   ['settings', 'Settings', [['settings', 'Settings'], ['website', 'Website']]],
 ];
 const groupOf = (k) => GROUPS.find(([, , tabs]) => tabs.some(([a]) => a === k));
@@ -202,7 +204,7 @@ export default function Root() {
   const sub = subTabs.find(([k]) => k === area)?.[1];
   const title = classic ? (list.find(([k]) => k === area)?.[1] || 'Mariam Coffee') : [groups.find(([g]) => g === cur)?.[1], sub].filter(Boolean).join(' · ') || 'Mariam Coffee';
   if (area === 'reports') return <App shell={shell} />;
-  const View = { clock: Clock, accounting: Accounting, finance: Finance, inventory: Inventory, customers: Customers, purchases: Purchases, tillchecks: TillChecks, issues: Issues, topay: ToPay, suppliers: Suppliers, productcosts: ProductCosts, salaries: Salaries, schedule: Schedule, attendance: Attendance, team: Team, website: WebsiteEditor, settings: Settings }[area];
+  const View = { clock: Clock, accounting: Accounting, finance: Finance, inventory: Inventory, customers: Customers, purchases: Purchases, tillchecks: TillChecks, mypay: MyPay, issues: Issues, topay: ToPay, suppliers: Suppliers, productcosts: ProductCosts, salaries: Salaries, schedule: Schedule, attendance: Attendance, team: Team, website: WebsiteEditor, settings: Settings }[area];
   return (
     <>
       <Header title={`Mariam Coffee · ${title}`} subtitle={`Signed in as ${user.name}`} areas={areas} account={account} />

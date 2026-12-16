@@ -1,9 +1,9 @@
 // Salaries as a cost, estimated every day from the timesheets (before the month is closed in Salaries):
-//   hourly staff:  hours worked × hourly rate; a shift with no clock-out (older than 16 h) counts as 9 hours
-//   monthly staff: the same, at the monthly salary ÷ 234 hours (a monthly salary is for 26 days × 9 hours)
+//   the same rule as the Salaries page (src/lib/pay.js): hours × hourly rate; monthly staff at salary ÷ 270 h,
+//   plus 4 paid days off a month; a shift with no clock-out (older than 16 h) counts as 9 hours
 // "extra" is what is not in the costs yet: the estimate minus the salary costs already recorded for the month
 // (0 once the month is closed: closing makes the salary bills).
-const STALE_H = 16, ASSUMED_H = 9, MONTH_HOURS = 26 * 9;
+import { payFor, recordHours } from '../src/lib/pay.js';
 const daysIn = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
 const nextMonth = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; };
 
@@ -23,18 +23,19 @@ export async function salaryEstimate(db, h, month) {
   const rows = new Map();
   for (const a of rec.results) {
     const r = rows.get(a.user_id) || { hours: 0, assumed: 0 };
-    if (a.out_at) r.hours += (Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000;
-    else if (now - Date.parse(a.in_at) > STALE_H * 3600000) { r.hours += ASSUMED_H; r.assumed++; }
+    const x = recordHours(a, now);
+    r.hours += x.hours; if (x.assumed) r.assumed++;
     rows.set(a.user_id, r);
   }
   let hourly = 0, monthly = 0, assumed = 0, hours = 0;
   const list = [];
   for (const p of people.results) {
     const r = rows.get(p.id) || { hours: 0, assumed: 0 };
-    let gross = 0;
-    if (p.pay_type === 'hourly') { gross = r.hours * (p.rate || 0); hourly += gross; }
-    else if (p.pay_type === 'monthly') { gross = r.hours * (p.monthly_salary || 0) / MONTH_HOURS; monthly += gross; }
-    else continue;
+    if (p.pay_type !== 'hourly' && p.pay_type !== 'monthly') continue;
+    if (p.pay_type === 'monthly' && !p.active && !r.hours) continue; // someone who left: no paid days off
+    const last = new Date(Date.parse(next + 'T00:00:00Z') - 86400e3).toISOString().slice(0, 10);
+    const gross = payFor(p, r.hours, first, last, today).gross || 0;
+    if (p.pay_type === 'hourly') hourly += gross; else monthly += gross;
     hours += r.hours; assumed += r.assumed;
     list.push({ id: p.id, name: p.name, pay_type: p.pay_type, hours: Math.round(r.hours * 10) / 10, assumedShifts: r.assumed, gross: Math.round(gross) });
   }

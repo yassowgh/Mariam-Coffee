@@ -1,13 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { api, hoursFmt, shiftHours, toLocal, todayLocal } from '../lib/api.js';
 import DataTable from '../components/DataTable.jsx';
 import { int, longDate, money, money2, monthLabel } from '../format.js';
 
-const STALE_H = 16;
-const ASSUMED_H = 9; // hours counted for a shift with no clock-out (a full 9-hour day)
-// a monthly salary is for 26 days × 9 hours: monthly staff are paid the hours they worked at salary ÷ 234
-export const MONTH_HOURS = 26 * 9;
-const hourRate = (p) => (p.pay_type === 'monthly' ? (p.monthly_salary || 0) / MONTH_HOURS : p.rate || 0);
+import { NO_OUT_H as ASSUMED_H, STALE_H, hourRate, payFor, recordHours } from '../lib/pay.js';
+// pay: see lib/pay.js (monthly salary ÷ 270 h; + 4 paid days off a month; no clock-out = 9 h)
 const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i').trim();
 
 /** Which staff member a payment belongs to: the linked account, else the full name, else a unique first name. */
@@ -29,7 +26,9 @@ export default function Salaries({ user }) {
   const [open, setOpen] = useState(null);
   const [closed, setClosed] = useState(null); // the locked figures of a closed month
   const [pmsg, setPmsg] = useState(null);
+  const [fix, setFix] = useState(null); // a clock record the owner is correcting
   const owner = !!user?.roles.includes('owner');
+  const reload = () => api('salaries?month=' + month).then(setData).catch((e) => setError(e.message));
   const loadClosed = () => api('payroll?month=' + month).then(setClosed).catch(() => setClosed({ closed: false }));
   useEffect(() => {
     setData(null); setClosed(null); setPmsg(null);
@@ -53,7 +52,9 @@ export default function Salaries({ user }) {
       const r = row(p);
       r.records.push(a);
       // no clock-out (forgotten): counted as a 9-hour shift
-      if (a.out_at) { r.hours += (Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000; r.days.add(toLocal(a.in_at).date); } else if (now - Date.parse(a.in_at) > STALE_H * 3600000) { r.missing++; r.hours += ASSUMED_H; r.days.add(toLocal(a.in_at).date); }
+      const h = recordHours(a, now);
+      if (!h.open) { r.hours += h.hours; r.days.add(toLocal(a.in_at).date); }
+      if (h.assumed) r.missing++;
     }
     for (const s of data.shifts) { const p = people.find((x) => x.id === s.user_id); if (p) row(p).schedH += shiftHours(s); }
     const others = new Map();
@@ -73,12 +74,14 @@ export default function Salaries({ user }) {
       r.payments.push(pay);
       if (pay.status !== 'paid') r.planned += amt; else if (isAdvance) r.advances += amt; else r.paid += amt;
     }
+    const [y, mo] = month.split('-').map(Number);
+    const last = `${month}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`;
     const list = [...rows.values()].map((r) => {
-      const gross = r.payType === 'hourly' || r.payType === 'monthly' ? r.hours * hourRate(r.p) : null;
-      return { ...r, dayCount: r.days.size, gross, balance: gross == null ? null : gross - r.advances - r.paid };
+      const pay = payFor(r.p, r.hours, `${month}-01`, last, todayLocal());
+      return { ...r, dayCount: r.days.size, offHours: pay.off, paidHours: pay.paidHours, gross: pay.gross, balance: pay.gross == null ? null : pay.gross - r.advances - r.paid };
     });
     return { list, others: [...others.values()] };
-  }, [data]);
+  }, [data, month]);
 
   const months = useMemo(() => {
     const out = [];
@@ -91,10 +94,11 @@ export default function Salaries({ user }) {
   const money_ = (cols) => (finance ? cols : []);
   const columns = [
     { key: 'name', label: 'Employee', render: (r) => <button className="linklike" onClick={() => setOpen(open === r.key ? null : r.key)}>{r.name}</button>, csv: (r) => r.name },
-    ...money_([{ key: 'payType', label: 'Paid', fmt: (v, r) => (v === 'hourly' ? `${money(r.p.rate)} / hour` : v === 'monthly' ? `${money(r.p.monthly_salary)} / month = ${money2(hourRate(r.p))} / hour` : 'not set') }]),
+    ...money_([{ key: 'payType', label: 'Paid', fmt: (v, r) => (v === 'hourly' ? `${money(r.p.rate)} / hour` : v === 'monthly' ? `${money(r.p.monthly_salary)} / month (30 × 9 h) = ${money2(hourRate(r.p))} / hour` : 'not set') }]),
     { key: 'dayCount', label: 'Days', align: 'r', fmt: int, total: 'sum' },
     { key: 'schedH', label: 'Scheduled', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.schedH.toFixed(2) },
     { key: 'hours', label: 'Worked', align: 'r', fmt: hoursFmt, total: 'sum', csv: (r) => r.hours.toFixed(2) },
+    { key: 'offHours', label: 'Paid days off', align: 'r', fmt: (v) => (v ? hoursFmt(v) : '–'), total: 'sum', title: '4 days × 9 h a month for monthly staff (share of the month so far)', csv: (r) => r.offHours.toFixed(2) },
     { key: 'missing', label: 'No clock-out (9 h each)', align: 'r', fmt: (v) => (v ? int(v) : '–'), cls: (r) => (r.missing ? 'down' : '') },
     ...money_([{ key: 'gross', label: 'Salary earned', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)), total: 'sum', csv: (r) => (r.gross == null ? '' : r.gross.toFixed(2)) },
     { key: 'advances', label: 'Advances', align: 'r', fmt: money2, total: 'sum', csv: (r) => r.advances.toFixed(2) },
@@ -134,7 +138,7 @@ export default function Salaries({ user }) {
       <div className="card">
         <div className="card-head">
           <div><h2>{finance ? 'Salaries' : 'Monthly hours'} · {monthLabel(month)}</h2>
-            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Everyone is paid the hours worked (timesheets; a shift with no clock-out counts 9 hours) × the hourly rate. For monthly staff the hourly rate is the monthly salary ÷ 234 hours (26 days × 9 hours). Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
+            <p>{!finance ? 'Days and hours worked per employee, from the timesheets.' : <>Pay = hours × hourly rate. Hours: worked (timesheets; a shift with no clock-out counts 9 hours), and for monthly staff 4 paid days off a month (36 h). Their hourly rate is the monthly salary ÷ 270 hours (30 days × 9 hours). Advances and salary payments come from Accounting (records with the employee’s name). Set pay in <b>Team</b>.</>}</p></div>
           <label className="field"><span>Month</span><select value={month} onChange={(e) => setMonth(e.target.value)}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</select></label>
         </div>
         {error && <div className="error" role="alert">{error}</div>}
@@ -155,10 +159,12 @@ export default function Salaries({ user }) {
             <div className="card-head"><div><h2>{detail.name}: worked</h2><p>{hoursFmt(detail.hours)} on {detail.dayCount} days</p></div><button className="btn small ghost" onClick={() => setOpen(null)}>Close</button></div>
             {detail.records.length ? (
               <div className="table-wrap"><table>
-                <thead><tr><th>Date</th><th>In</th><th>Out</th><th className="r">Hours</th></tr></thead>
+                <thead><tr><th>Date</th><th>In</th><th>Out</th><th className="r">Hours</th>{owner && !closed?.closed && <th />}</tr></thead>
                 <tbody>{[...detail.records].sort((a, b) => (a.in_at < b.in_at ? -1 : 1)).map((a) => (
-                  <tr key={a.in_at}><td>{longDate(toLocal(a.in_at).date)}</td><td>{toLocal(a.in_at).time}</td><td>{a.out_at ? toLocal(a.out_at).time : <span className="down">missing</span>}</td>
-                    <td className="r num">{a.out_at ? hoursFmt((Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000) : Date.now() - Date.parse(a.in_at) > STALE_H * 3600000 ? `${ASSUMED_H}h (assumed)` : '–'}{a.edited_by ? ' ✎' : ''}</td></tr>))}</tbody>
+                  <Fragment key={a.in_at}><tr><td>{longDate(toLocal(a.in_at).date)}</td><td>{toLocal(a.in_at).time}</td><td>{a.out_at ? toLocal(a.out_at).time : <span className="down">missing</span>}</td>
+                    <td className="r num">{a.out_at ? hoursFmt((Date.parse(a.out_at) - Date.parse(a.in_at)) / 3600000) : Date.now() - Date.parse(a.in_at) > STALE_H * 3600000 ? `${ASSUMED_H}h (assumed)` : '–'}{a.edited_by ? ' ✎' : ''}</td>
+                    {owner && !closed?.closed && a.id && <td><button className="btn small ghost" onClick={() => setFix(fix?.id === a.id ? null : a)}>{fix?.id === a.id ? 'Close' : 'Correct'}</button></td>}</tr>
+                  {fix?.id === a.id && <tr><td colSpan={5}><FixTimes rec={a} onDone={() => { setFix(null); reload(); }} /></td></tr>}</Fragment>))}</tbody>
               </table></div>
             ) : <p className="muted">No clock-ins this month.</p>}
           </div>
@@ -196,7 +202,7 @@ export default function Salaries({ user }) {
 function payslip(r, month, closed) {
   const esc = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const m2 = (v) => (v == null ? '–' : money2(v));
-  const pay = r.payType === 'hourly' ? `${m2(r.p.rate)} per hour / بالساعة` : r.payType === 'monthly' ? `${m2(r.p.monthly_salary)} per month (26 × 9 h) = ${m2((r.p.monthly_salary || 0) / MONTH_HOURS)} per hour / شهرياً` : '–';
+  const pay = r.payType === 'hourly' ? `${m2(r.p.rate)} per hour / بالساعة` : r.payType === 'monthly' ? `${m2(r.p.monthly_salary)} per month (30 × 9 h) = ${m2(hourRate(r.p))} per hour / شهرياً` : '–';
   const line = (en, ar, v, strong) => `<tr><td>${en}<br><span class="ar">${ar}</span></td><td class="v">${strong ? `<b>${v}</b>` : v}</td></tr>`;
   const pays = (r.payments || []).map((p) => `<tr><td>${esc(p.date || '')}</td><td>${esc(p.name)}${p.kind === 'advance' ? ' (advance / سلفة)' : ''}</td><td>${p.status === 'paid' ? 'paid / مدفوع' : 'planned / مخطط'}</td><td class="v">${m2(p.amount + (p.fees || 0))}</td></tr>`).join('');
   const status = closed?.closed ? `Closed ${esc((closed.closed_at || '').slice(0, 10))} / مغلق` : 'Not closed yet / غير مغلق بعد';
@@ -231,4 +237,27 @@ function printSlip(r, month, closed) {
   w.document.write(html);
   w.document.close();
   setTimeout(() => { try { w.focus(); w.print(); } catch { /* window closed */ } }, 300);
+}
+
+/** Owner: correct a clock-in / clock-out (a reason is kept with it, as in Timesheets). */
+function FixTimes({ rec, onDone }) {
+  const tIn = toLocal(rec.in_at), tOut = rec.out_at ? toLocal(rec.out_at) : null;
+  const [f, setF] = useState({ in_date: tIn.date, in_time: tIn.time, out_date: tOut?.date || tIn.date, out_time: tOut?.time || '', note: '' });
+  const [err, setErr] = useState('');
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function save(e) {
+    e.preventDefault(); setErr('');
+    try { await api('attendance/' + rec.id, { method: 'PATCH', body: f }); onDone(); } catch (x) { setErr(x.message); }
+  }
+  return (
+    <form onSubmit={save} className="stack" style={{ gap: 6 }}>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <label className="field"><span>Clock-in</span><span style={{ display: 'flex', gap: 4 }}><input type="date" value={f.in_date} onChange={set('in_date')} /><input type="time" value={f.in_time} onChange={set('in_time')} required /></span></label>
+        <label className="field"><span>Clock-out (empty = none)</span><span style={{ display: 'flex', gap: 4 }}><input type="date" value={f.out_date} onChange={set('out_date')} /><input type="time" value={f.out_time} onChange={set('out_time')} /></span></label>
+        <label className="field" style={{ flex: 1, minWidth: 180 }}><span>Reason (kept)</span><input value={f.note} onChange={set('note')} required maxLength={200} placeholder="e.g. forgot to clock out" /></label>
+        <button className="btn small primary">Save</button>
+      </div>
+      {err && <div className="banner bad"><span>{err}</span></div>}
+    </form>
+  );
 }
