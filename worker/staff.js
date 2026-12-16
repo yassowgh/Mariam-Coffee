@@ -88,7 +88,7 @@ async function ensureSchemaOnce(db) {
     await (async () => {
       await db.batch([...SCHEMA, ...ACCOUNTING_SCHEMA, ...TEAM_SCHEMA, ...INVENTORY_SCHEMA, ...LOYALTY_SCHEMA, ...PURCHASE_SCHEMA, ...TILL_SCHEMA, ...DRIVE_SCHEMA, ...INTEGRATION_SCHEMA, ...SHEET_SCHEMA].map((s) => db.prepare(s)));
       // columns added after the first release
-      const cols = [['users', ['email TEXT', 'must_change INTEGER NOT NULL DEFAULT 0', 'pay_type TEXT', 'monthly_salary REAL', "lang TEXT NOT NULL DEFAULT 'en'"]], ['expenses', EXPENSE_COLUMNS], ['inventory_items', ITEM_COLUMNS], ['customers', CUSTOMER_COLUMNS]];
+      const cols = [['users', ['email TEXT', 'must_change INTEGER NOT NULL DEFAULT 0', 'pay_type TEXT', 'monthly_salary REAL', "lang TEXT NOT NULL DEFAULT 'en'", 'start_date TEXT']], ['expenses', EXPENSE_COLUMNS], ['inventory_items', ITEM_COLUMNS], ['customers', CUSTOMER_COLUMNS]];
       for (const [table, list] of cols) {
         const have = new Set((await db.prepare(`PRAGMA table_info(${table})`).all()).results.map((c) => c.name));
         for (const col of list) if (!have.has(col.split(' ')[0])) await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col}`).run();
@@ -158,7 +158,7 @@ export function distanceM(a, b) {
 
 const publicUser = (u) => u && ({
   id: u.id, username: u.username, name: u.name, roles: rolesOf(u), active: !!u.active,
-  rate: u.rate, pay_type: u.pay_type || null, monthly_salary: u.monthly_salary ?? null, phone: u.phone || '', color: u.color || '', email: u.email || '', mustChange: !!u.must_change, lang: u.lang || 'en', created_at: u.created_at,
+  rate: u.rate, pay_type: u.pay_type || null, monthly_salary: u.monthly_salary ?? null, start_date: u.start_date || null, phone: u.phone || '', color: u.color || '', email: u.email || '', mustChange: !!u.must_change, lang: u.lang || 'en', created_at: u.created_at,
 });
 
 async function audit(db, user, action, detail) {
@@ -260,7 +260,7 @@ async function users(request, env, me, id) {
   }
   const b = await body(request);
   // pay is set by the owner or an accountant only
-  if (!has(me, 'accountant')) { delete b.rate; delete b.pay_type; delete b.monthly_salary; }
+  if (!has(me, 'accountant')) { delete b.rate; delete b.pay_type; delete b.monthly_salary; delete b.start_date; }
   const roles = b.roles ? [...new Set(b.roles)].filter((r) => ROLES.includes(r)) : null;
   const target = id ? await db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first() : null;
   if (id && !target) fail(404, 'That account does not exist.');
@@ -308,6 +308,8 @@ async function users(request, env, me, id) {
     if ('color' in b) { sets.push('color = ?'); vals.push(color); }
     if ('pay_type' in b) { sets.push('pay_type = ?'); vals.push(payType); }
     if ('monthly_salary' in b) { sets.push('monthly_salary = ?'); vals.push(salary); }
+    // the day they started: paid days off count from it (in the month they joined)
+    if ('start_date' in b) { sets.push('start_date = ?'); vals.push(isDate(b.start_date) ? b.start_date : null); }
     if (b.active != null) { sets.push('active = ?'); vals.push(b.active ? 1 : 0); }
     if (b.password) {
       if (String(b.password).length < 6) fail(400, 'The password needs at least 6 characters.');
@@ -625,7 +627,7 @@ export async function handleStaff(request, env, path, passwordOk) {
         // a manager, the accountant or the owner can open anyone's (pay only for finance)
         const other = Number(url.searchParams.get('user')) || null;
         if (other && other !== me.id) need(me, 'manager', 'accountant');
-        const who = other ? await env.DB.prepare('SELECT id, name, rate, pay_type, monthly_salary FROM users WHERE id = ?').bind(other).first() : me;
+        const who = other ? await env.DB.prepare('SELECT id, name, rate, pay_type, monthly_salary, start_date FROM users WHERE id = ?').bind(other).first() : me;
         if (!who) fail(404, 'Person not found.');
         const showPay = who.id === me.id || has(me, 'accountant');
         const today = localParts().date;
@@ -635,7 +637,7 @@ export async function handleStaff(request, env, path, passwordOk) {
         const { results } = await env.DB.prepare('SELECT id, in_at, out_at, edited_by, note FROM attendance WHERE user_id = ? AND in_at >= ? AND in_at < ? ORDER BY in_at')
           .bind(who.id, localToIso(from, '00:00'), localToIso(addDaysIso(to, 1), '00:00')).all();
         return json({ from, to, today, now: nowIso(), records: results, person: { id: who.id, name: who.name },
-          pay: showPay ? { pay_type: who.pay_type || null, rate: who.rate ?? null, monthly_salary: who.monthly_salary ?? null } : null });
+          pay: showPay ? { pay_type: who.pay_type || null, rate: who.rate ?? null, monthly_salary: who.monthly_salary ?? null, start_date: who.start_date || null } : null });
       }
       case 'server-errors': {
         // the last server errors (owner): what went wrong, where (Cloudflare location, country) and when

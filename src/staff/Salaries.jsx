@@ -118,7 +118,7 @@ export default function Salaries({ user }) {
   // a closed month shows the figures as they were when it was closed
   const rows = closed?.closed ? closed.rows : result?.list;
   const detail = rows?.find((r) => r.key === open);
-  const plain = (r) => ({ key: r.key, name: r.name, payType: r.payType, p: { id: r.p.id, rate: r.p.rate, monthly_salary: r.p.monthly_salary }, dayCount: r.dayCount, schedH: r.schedH,
+  const plain = (r) => ({ key: r.key, name: r.name, payType: r.payType, p: { id: r.p.id, rate: r.p.rate, monthly_salary: r.p.monthly_salary, pay_type: r.p.pay_type, start_date: r.p.start_date }, dayCount: r.dayCount, schedH: r.schedH,
     hours: r.hours, missing: r.missing, gross: r.gross, advances: r.advances, paid: r.paid, balance: r.balance, planned: r.planned,
     records: r.records.map((a) => ({ in_at: a.in_at, out_at: a.out_at, edited_by: a.edited_by })),
     payments: r.payments.map((x) => ({ id: x.id, date: x.date, name: x.name, kind: x.kind, status: x.status, due_date: x.due_date, amount: x.amount, fees: x.fees })) });

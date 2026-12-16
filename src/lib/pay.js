@@ -1,7 +1,8 @@
 // How pay is worked out from the timesheets (the same on the Salaries page, "My hours & pay" and the P&L estimate).
 //   monthly staff: hourly rate = monthly salary ÷ 360 (set by the owner, Dec 2026).
 //                  Pay = (hours worked + 4 paid days off a month × 9 h) × hourly rate. In a period shorter than
-//                  a month, the paid days off count for the share of the month it covers (up to today).
+//                  a month, the paid days off count for the share of the month it covers (up to today), and
+//                  only from the person's start date (set in Team) in the month they joined.
 //   hourly staff:  hours worked × hourly rate.
 //   a shift with no clock-out (after 16 hours) counts 9 hours.
 export const DAY_H = 9, MONTH_DAYS = 30, OFF_DAYS = 4, NO_OUT_H = 9, STALE_H = 16;
@@ -28,6 +29,7 @@ export function recordHours(a, now = Date.now()) {
 /** The paid days off (in hours) of a monthly person for the days from..to (dates, inclusive; not after today). */
 export function paidOffHours(p, from, to, today) {
   if (p?.pay_type !== 'monthly') return 0;
+  if (p.start_date && from < p.start_date) from = p.start_date; // joined during the period: days off from the start date
   const end = to > today ? today : to;
   if (end < from) return 0;
   let h = 0;

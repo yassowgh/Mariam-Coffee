@@ -124,7 +124,7 @@ function Editor({ edit, setEdit, roleChoices, self, finance, onSaved }) {
     setErr('');
     try {
       const body = { name: edit.name, roles: edit.roles, phone: edit.phone, color: edit.color, email: edit.email,
-        ...(finance ? { rate: edit.rate, pay_type: edit.pay_type || null, monthly_salary: edit.monthly_salary } : {}) };
+        ...(finance ? { rate: edit.rate, pay_type: edit.pay_type || null, monthly_salary: edit.monthly_salary, start_date: edit.start_date || '' } : {}) };
       let id = edit.id, mail = {};
       if (isNew) {
         const r = await api('users', { method: 'POST', body: { ...body, username: edit.username, password: edit.password } });
@@ -172,6 +172,7 @@ function Editor({ edit, setEdit, roleChoices, self, finance, onSaved }) {
           </div></div>}
         {finance && edit.pay_type === 'hourly' && <label className="field"><span>Hourly rate (TL)</span><input inputMode="decimal" value={edit.rate ?? ''} onChange={(e) => set({ rate: e.target.value })} /></label>}
         {finance && edit.pay_type === 'monthly' && <label className="field"><span>Monthly salary (TL; hourly rate = salary ÷ 360, paid by hours worked + 4 days off)</span><input inputMode="decimal" value={edit.monthly_salary ?? ''} onChange={(e) => set({ monthly_salary: e.target.value })} /></label>}
+        {finance && <label className="field"><span>Start date (paid days off count from it in the month they joined)</span><input type="date" value={edit.start_date || ''} onChange={(e) => set({ start_date: e.target.value })} /></label>}
         <label className="field"><span>Email (for the welcome email)</span><input type="email" value={edit.email || ''} onChange={(e) => set({ email: e.target.value.trim() })} maxLength={120} /></label>
         <label className="field"><span>Phone (optional)</span><input type="tel" value={edit.phone} onChange={(e) => set({ phone: e.target.value })} maxLength={30} /></label>
         <div className="field"><span>Colour on the schedule</span>

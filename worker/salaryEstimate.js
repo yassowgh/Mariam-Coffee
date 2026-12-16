@@ -13,7 +13,7 @@ export async function salaryEstimate(db, h, month) {
   const today = h.localParts ? h.localParts().date : new Date().toISOString().slice(0, 10);
   const share = today >= next ? 1 : today < first ? 0 : Number(today.slice(8, 10)) / daysIn(month);
   const [people, rec, recorded, closed] = await Promise.all([
-    db.prepare('SELECT id, name, active, rate, pay_type, monthly_salary FROM users').all(),
+    db.prepare('SELECT id, name, active, rate, pay_type, monthly_salary, start_date FROM users').all(),
     db.prepare('SELECT user_id, in_at, out_at FROM attendance WHERE in_at >= ? AND in_at < ?').bind(fromIso, toIso).all(),
     db.prepare(`SELECT COALESCE(SUM(e.amount + COALESCE(e.fees, 0)), 0) AS t FROM expenses e JOIN categories c ON c.id = e.category_id
       WHERE e.deleted = 0 AND c.name LIKE 'Salar%' AND e.kind <> 'loan_repayment' AND e.date >= ? AND e.date < ?`).bind(first, next).first(),
