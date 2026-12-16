@@ -622,14 +622,20 @@ export async function handleStaff(request, env, path, passwordOk) {
         // a person's own clock-ins and pay for a period they choose (from / to, local dates)
         need(me);
         const url = new URL(request.url);
+        // a manager, the accountant or the owner can open anyone's (pay only for finance)
+        const other = Number(url.searchParams.get('user')) || null;
+        if (other && other !== me.id) need(me, 'manager', 'accountant');
+        const who = other ? await env.DB.prepare('SELECT id, name, rate, pay_type, monthly_salary FROM users WHERE id = ?').bind(other).first() : me;
+        if (!who) fail(404, 'Person not found.');
+        const showPay = who.id === me.id || has(me, 'accountant');
         const today = localParts().date;
         const from = isDate(url.searchParams.get('from')) ? url.searchParams.get('from') : today.slice(0, 8) + '01';
         const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to') : today;
         if (to < from) fail(400, 'The end date is before the start.');
         const { results } = await env.DB.prepare('SELECT id, in_at, out_at, edited_by, note FROM attendance WHERE user_id = ? AND in_at >= ? AND in_at < ? ORDER BY in_at')
-          .bind(me.id, localToIso(from, '00:00'), localToIso(addDaysIso(to, 1), '00:00')).all();
-        return json({ from, to, today, now: nowIso(), records: results,
-          pay: { pay_type: me.pay_type || null, rate: me.rate ?? null, monthly_salary: me.monthly_salary ?? null } });
+          .bind(who.id, localToIso(from, '00:00'), localToIso(addDaysIso(to, 1), '00:00')).all();
+        return json({ from, to, today, now: nowIso(), records: results, person: { id: who.id, name: who.name },
+          pay: showPay ? { pay_type: who.pay_type || null, rate: who.rate ?? null, monthly_salary: who.monthly_salary ?? null } : null });
       }
       case 'server-errors': {
         // the last server errors (owner): what went wrong, where (Cloudflare location, country) and when

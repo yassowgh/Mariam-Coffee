@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
+import MyPay from './MyPay.jsx';
 import { api, ROLE_LABELS } from '../lib/api.js';
 import { money, longDate } from '../format.js';
 
@@ -33,6 +34,7 @@ export default function Team({ user }) {
   const [edit, setEdit] = useState(null);
   const [error, setError] = useState('');
   const [showOld, setShowOld] = useState(false);
+  const [hoursOf, setHoursOf] = useState(null); // the person whose hours are open
   async function load() {
     try { setList((await api('users')).users); } catch (e) { setError(e.message); }
   }
@@ -82,8 +84,9 @@ export default function Team({ user }) {
               <thead><tr><th>Name</th><th>Username</th><th>Roles</th>{finance && <th className="r">Pay</th>}<th>Email</th><th>Phone</th><th>Since</th><th /></tr></thead>
               <tbody>
                 {shown.map((p) => (
-                  <tr key={p.id} style={p.active ? undefined : { opacity: 0.55 }}>
-                    <td><i className="dot" style={{ background: p.color || 'var(--series-1)' }} />{p.name}{!p.active && <span className="pill" style={{ marginLeft: 6 }}>removed</span>}</td>
+                  <Fragment key={p.id}>
+                  <tr style={p.active ? undefined : { opacity: 0.55 }}>
+                    <td><i className="dot" style={{ background: p.color || 'var(--series-1)' }} /><button className="linklike" onClick={() => setHoursOf(hoursOf?.id === p.id ? null : p)} title="Working hours">{p.name}</button>{!p.active && <span className="pill" style={{ marginLeft: 6 }}>removed</span>}</td>
                     <td>@{p.username}</td>
                     <td>{p.roles.map((r) => ROLE_LABELS[r]).join(', ')}</td>
                     {finance && <td className="r num">{p.pay_type === 'monthly' ? `${money(p.monthly_salary)} / month (${money((p.monthly_salary || 0) / 360)} / h)` : p.pay_type === 'hourly' || p.rate != null ? `${money(p.rate)} / hour` : '–'}</td>}
@@ -96,6 +99,8 @@ export default function Team({ user }) {
                       {canEdit && p.id !== user.id && <button className="btn small ghost" onClick={() => toggleActive(p)}>{p.active ? 'Remove' : 'Bring back'}</button>}
                     </td>
                   </tr>
+                  {hoursOf?.id === p.id && <tr><td colSpan={finance ? 8 : 7} style={{ background: 'var(--surface-2, transparent)' }}><MyPay user={user} person={p} canEdit={canEdit} /></td></tr>}
+                  </Fragment>
                 ))}
                 {!shown.length && <tr><td colSpan={finance ? 8 : 7} className="muted" style={{ textAlign: 'center', padding: 20 }}>Nobody yet. Add the first person.</td></tr>}
               </tbody>

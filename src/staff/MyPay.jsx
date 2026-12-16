@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { FixTimes } from './Salaries.jsx';
 import { api, hoursFmt, toLocal, todayLocal } from '../lib/api.js';
 import { longDate, money2 } from '../format.js';
 import { DAY_H, MONTH_HOURS, NO_OUT_H, OFF_DAYS, payFor, recordHours } from '../lib/pay.js';
@@ -9,7 +10,8 @@ const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400e3).t
 const monthEnd = (m) => { const [y, mo] = m.split('-').map(Number); return `${m}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`; };
 const prevMonth = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 2, 1)).toISOString().slice(0, 7); };
 
-export default function MyPay({ user }) {
+/** person: { id, name } to show someone else (managers, accountant, owner); canEdit: correct / add clock times. */
+export default function MyPay({ user, person = null, canEdit = false }) {
   const today = todayLocal();
   const presets = [
     ['This month', today.slice(0, 8) + '01', today],
@@ -20,7 +22,11 @@ export default function MyPay({ user }) {
   const [range, setRange] = useState({ from: presets[0][1], to: presets[0][2] });
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
-  useEffect(() => { setD(null); setErr(''); api(`my-pay?from=${range.from}&to=${range.to}`).then(setD).catch((e) => setErr(e.message)); }, [range.from, range.to]);
+  const [fix, setFix] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [tick, setTick] = useState(0);
+  const reload = () => setTick((t) => t + 1);
+  useEffect(() => { setD(null); setErr(''); api(`my-pay?from=${range.from}&to=${range.to}${person ? `&user=${person.id}` : ''}`).then(setD).catch((e) => setErr(e.message)); }, [range.from, range.to, person?.id, tick]);
 
   const sum = useMemo(() => {
     if (!d) return null;
@@ -28,14 +34,16 @@ export default function MyPay({ user }) {
     const rows = d.records.map((a) => ({ ...a, ...recordHours(a, now) }));
     const worked = rows.reduce((t, r) => t + r.hours, 0);
     const days = new Set(rows.filter((r) => !r.open).map((r) => toLocal(r.in_at).date)).size;
-    return { rows, worked, days, assumed: rows.filter((r) => r.assumed).length, ...payFor(d.pay, worked, d.from, d.to, d.today) };
+    return { rows, worked, days, assumed: rows.filter((r) => r.assumed).length, ...payFor(d.pay || {}, worked, d.from, d.to, d.today) };
   }, [d]);
 
-  const p = d?.pay;
+  const p = d?.pay; // null: hours only (a manager without finance)
   return (
     <div className="stack">
       <div className="card">
-        <div className="card-head"><div><h2>My hours & pay</h2><p>Your clock-ins and clock-outs, and the pay they earn for the dates you choose. Something wrong? Ask a manager to correct it.</p></div></div>
+        <div className="card-head"><div><h2>{person ? `${person.name}: hours${p !== null ? ' & pay' : ''}` : 'My hours & pay'}</h2><p>{person ? 'Clock-ins and clock-outs for the dates you choose.' + (canEdit ? ' Correct a time or add a missing shift (a reason is kept).' : '') : 'Your clock-ins and clock-outs, and the pay they earn for the dates you choose. Something wrong? Ask a manager to correct it.'}</p></div>
+          {canEdit && <button className="btn" onClick={() => setAdding(!adding)}>{adding ? 'Close' : '＋ Add a shift'}</button>}</div>
+        {adding && d && <AddShift userId={d.person.id} day={range.to} onDone={() => { setAdding(false); reload(); }} />}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
           <div className="seg" role="group" aria-label="Period">
             {presets.map(([l, f, t]) => <button key={l} aria-pressed={range.from === f && range.to === t} onClick={() => setRange({ from: f, to: t })}>{l}</button>)}
@@ -50,24 +58,28 @@ export default function MyPay({ user }) {
         <>
           <div className="kpis">
             <div className="card kpi"><div className="label">Hours worked</div><div className="value">{hoursFmt(sum.worked)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.days} day{sum.days === 1 ? '' : 's'}{sum.assumed ? ` · ${sum.assumed} without clock-out (${NO_OUT_H} h each)` : ''}</div></div>
-            {p.pay_type === 'monthly' && <div className="card kpi"><div className="label">Paid days off</div><div className="value">{hoursFmt(sum.off)}</div><div className="muted" style={{ fontSize: 12.5 }}>{OFF_DAYS} days × {DAY_H} h a month, for the part of the month chosen</div></div>}
-            <div className="card kpi"><div className="label">Hourly rate</div><div className="value">{p.pay_type ? money2(sum.rate) : '–'}</div><div className="muted" style={{ fontSize: 12.5 }}>{p.pay_type === 'monthly' ? `${money2(p.monthly_salary)} a month ÷ ${MONTH_HOURS}` : p.pay_type === 'hourly' ? 'per hour' : 'not set yet: ask a manager'}</div></div>
-            <div className="card kpi"><div className="label">Pay earned</div><div className="value">{sum.gross == null ? '–' : money2(sum.gross)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.gross == null ? '' : `${hoursFmt(sum.paidHours)} × ${money2(sum.rate)}`} · before advances and payments</div></div>
+            {p?.pay_type === 'monthly' && <div className="card kpi"><div className="label">Paid days off</div><div className="value">{hoursFmt(sum.off)}</div><div className="muted" style={{ fontSize: 12.5 }}>{OFF_DAYS} days × {DAY_H} h a month, for the part of the month chosen</div></div>}
+            {p && <div className="card kpi"><div className="label">Hourly rate</div><div className="value">{p.pay_type ? money2(sum.rate) : '–'}</div><div className="muted" style={{ fontSize: 12.5 }}>{p.pay_type === 'monthly' ? `${money2(p.monthly_salary)} a month ÷ ${MONTH_HOURS}` : p.pay_type === 'hourly' ? 'per hour' : 'not set yet: ask a manager'}</div></div>}
+            {p && <div className="card kpi"><div className="label">Pay earned</div><div className="value">{sum.gross == null ? '–' : money2(sum.gross)}</div><div className="muted" style={{ fontSize: 12.5 }}>{sum.gross == null ? '' : `${hoursFmt(sum.paidHours)} × ${money2(sum.rate)}`} · before advances and payments</div></div>}
           </div>
 
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Clock-ins {longDate(d.from)} – {longDate(d.to)}</h3>
             {!sum.rows.length ? <p className="muted" style={{ margin: 0 }}>No clock-ins in these dates.</p> : (
               <div className="table-wrap"><table>
-                <thead><tr><th>Date</th><th>In</th><th>Out</th><th className="r">Hours</th><th>Note</th></tr></thead>
+                <thead><tr><th>Date</th><th>In</th><th>Out</th><th className="r">Hours</th><th>Note</th>{canEdit && <th />}</tr></thead>
                 <tbody>{sum.rows.map((r) => (
-                  <tr key={r.id}>
+                  <Fragment key={r.id}>
+                  <tr>
                     <td>{longDate(toLocal(r.in_at).date)}</td>
                     <td>{toLocal(r.in_at).time}</td>
                     <td>{r.out_at ? toLocal(r.out_at).time : r.open ? <span className="pill">working now</span> : <span className="down">missing</span>}</td>
                     <td className="r num">{r.open ? '–' : hoursFmt(r.hours)}{r.assumed ? ' (assumed)' : ''}</td>
                     <td className="muted" style={{ fontSize: 12.5 }}>{r.edited_by ? `corrected${r.note ? ': ' + r.note : ''}` : ''}</td>
+                    {canEdit && <td><button className="btn small ghost" onClick={() => setFix(fix === r.id ? null : r.id)}>{fix === r.id ? 'Close' : 'Correct'}</button></td>}
                   </tr>
+                  {canEdit && fix === r.id && <tr><td colSpan={6}><FixTimes rec={r} onDone={() => { setFix(null); reload(); }} /></td></tr>}
+                  </Fragment>
                 ))}</tbody>
               </table></div>
             )}
@@ -75,5 +87,27 @@ export default function MyPay({ user }) {
         </>
       )}
     </div>
+  );
+}
+
+/** A missing shift, added by hand (kept as corrected, with the reason). */
+function AddShift({ userId, day, onDone }) {
+  const [f, setF] = useState({ in_date: day, in_time: '', out_date: day, out_time: '', note: '' });
+  const [err, setErr] = useState('');
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value, ...(k === 'in_date' ? { out_date: e.target.value } : {}) });
+  async function save(e) {
+    e.preventDefault(); setErr('');
+    try { await api('attendance', { method: 'POST', body: { user_id: userId, ...f } }); onDone(); } catch (x) { setErr(x.message); }
+  }
+  return (
+    <form onSubmit={save} className="stack" style={{ gap: 6, marginTop: 10 }}>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <label className="field"><span>Clock-in</span><span style={{ display: 'flex', gap: 4 }}><input type="date" value={f.in_date} onChange={set('in_date')} required /><input type="time" value={f.in_time} onChange={set('in_time')} required /></span></label>
+        <label className="field"><span>Clock-out</span><span style={{ display: 'flex', gap: 4 }}><input type="date" value={f.out_date} onChange={set('out_date')} /><input type="time" value={f.out_time} onChange={set('out_time')} /></span></label>
+        <label className="field" style={{ flex: 1, minWidth: 180 }}><span>Reason (kept)</span><input value={f.note} onChange={set('note')} required maxLength={200} placeholder="e.g. phone was off" /></label>
+        <button className="btn small primary">Add</button>
+      </div>
+      {err && <div className="banner bad"><span>{err}</span></div>}
+    </form>
   );
 }

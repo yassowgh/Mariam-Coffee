@@ -240,7 +240,7 @@ function printSlip(r, month, closed) {
 }
 
 /** Owner: correct a clock-in / clock-out (a reason is kept with it, as in Timesheets). */
-function FixTimes({ rec, onDone }) {
+export function FixTimes({ rec, onDone }) {
   const tIn = toLocal(rec.in_at), tOut = rec.out_at ? toLocal(rec.out_at) : null;
   const [f, setF] = useState({ in_date: tIn.date, in_time: tIn.time, out_date: tOut?.date || tIn.date, out_time: tOut?.time || '', note: '' });
   const [err, setErr] = useState('');
