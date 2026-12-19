@@ -62,7 +62,7 @@ function build(s, r, s0, s1, nowMs) {
 }
 
 export default function Attendance({ user }) {
-  const finance = !!user && (user.roles.includes('owner') || user.roles.includes('accountant'));
+  const finance = !!user && (user.roles.includes('owner') || user.roles.includes('accountant') || user.roles.includes('viewer'));
   const today = todayLocal();
   const ws = weekStart(today);
   const presets = [

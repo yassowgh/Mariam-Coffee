@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import App from './App.jsx';
 import Header from './components/Header.jsx';
-import { api, hasRole, ROLE_LABELS } from './lib/api.js';
+import { api, hasRole, isViewOnly, ROLE_LABELS, setViewOnly } from './lib/api.js';
 import { applyLang, chosenHere, getLang, setLangSaver } from './lib/i18n.js';
 import Login, { SetPassword } from './staff/Login.jsx';
 import Accounting from './staff/Accounting.jsx';
@@ -27,24 +27,24 @@ import MyPay from './staff/MyPay.jsx';
 
 // [key, label, roles allowed (owner always)]
 const AREAS = [
-  ['reports', 'Sales reports', ['manager', 'accountant']],
+  ['reports', 'Sales reports', ['manager', 'accountant', 'viewer']],
   ['clock', 'Clock in / out', ['barista']],
-  ['mypay', 'My hours & pay', ['barista', 'manager', 'accountant']],
-  ['customers', 'Customers', ['barista', 'manager', 'accountant']],
-  ['accounting', 'Accounting', ['accountant']],
-  ['finance', 'Finance', ['accountant']],
-  ['inventory', 'Inventory', ['manager', 'accountant']],
-  ['purchases', 'Purchases', ['barista', 'manager', 'accountant']],
-  ['tillchecks', 'Till checks', ['manager', 'accountant']],
-  ['issues', 'To fix', ['manager', 'accountant']],
-  ['topay', 'To pay', ['accountant']],
-  ['suppliers', 'Suppliers', ['manager', 'accountant']],
-  ['productcosts', 'Product costs', ['manager', 'accountant']],
-  ['schedule', 'Schedule', ['manager']],
-  ['attendance', 'Timesheets', ['manager']],
-  ['team', 'Team', ['manager', 'accountant']],
-  ['salaries', 'Salaries', ['manager', 'accountant']],
-  ['teampay', 'Team salaries', ['manager', 'accountant']],
+  ['mypay', 'My hours & pay', ['barista', 'manager', 'accountant', 'viewer']],
+  ['customers', 'Customers', ['barista', 'manager', 'accountant', 'viewer']],
+  ['accounting', 'Accounting', ['accountant', 'viewer']],
+  ['finance', 'Finance', ['accountant', 'viewer']],
+  ['inventory', 'Inventory', ['manager', 'accountant', 'viewer']],
+  ['purchases', 'Purchases', ['barista', 'manager', 'accountant', 'viewer']],
+  ['tillchecks', 'Till checks', ['manager', 'accountant', 'viewer']],
+  ['issues', 'To fix', ['manager', 'accountant', 'viewer']],
+  ['topay', 'To pay', ['accountant', 'viewer']],
+  ['suppliers', 'Suppliers', ['manager', 'accountant', 'viewer']],
+  ['productcosts', 'Product costs', ['manager', 'accountant', 'viewer']],
+  ['schedule', 'Schedule', ['manager', 'viewer']],
+  ['attendance', 'Timesheets', ['manager', 'viewer']],
+  ['team', 'Team', ['manager', 'accountant', 'viewer']],
+  ['salaries', 'Salaries', ['manager', 'accountant', 'viewer']],
+  ['teampay', 'Team salaries', ['manager', 'accountant', 'viewer']],
   ['website', 'Website', []],
   ['settings', 'Settings', []],
 ];
@@ -61,7 +61,7 @@ const groupOf = (k) => GROUPS.find(([, , tabs]) => tabs.some(([a]) => a === k));
 // owner: everything; accountant: sales, accounting, salaries; manager: schedule, timesheets, team, salaries; barista: clock
 // a manager who is not an accountant sees hours, not salaries
 const allowed = (user) => AREAS.filter(([, , roles]) => hasRole(user, ...roles))
-  .map(([k, label, roles]) => [k, (k === 'salaries' || k === 'teampay') && !hasRole(user, 'accountant') ? 'Team hours' : label, roles]);
+  .map(([k, label, roles]) => [k, (k === 'salaries' || k === 'teampay') && !hasRole(user, 'accountant', 'viewer') ? 'Team hours' : label, roles]);
 
 /** Signs people in and shows only the parts of the site their role allows. */
 export default function Root() {
@@ -91,6 +91,7 @@ export default function Root() {
     else if (user.lang && user.lang !== getLang()) applyLang(user.lang, false);
     setLangSaver(save);
     setState({ status: 'ready', user });
+    setViewOnly(isViewOnly(user));
     setWantLogin(false);
     const list = allowed(user).map(([k]) => k);
     let saved = null;
@@ -162,7 +163,7 @@ export default function Root() {
   const list = allowed(user);
   const can = new Set(list.map(([k]) => k));
   // the groups this person may open, each with only the sub-tabs they may open
-  const groups = GROUPS.map(([g, label, tabs]) => [g, label, tabs.filter(([a]) => can.has(a)).map(([a, l]) => [a, (a === 'salaries' || a === 'teampay') && !hasRole(user, 'accountant') ? 'Team hours' : l])]).filter(([, , t]) => t.length);
+  const groups = GROUPS.map(([g, label, tabs]) => [g, label, tabs.filter(([a]) => can.has(a)).map(([a, l]) => [a, (a === 'salaries' || a === 'teampay') && !hasRole(user, 'accountant', 'viewer') ? 'Team hours' : l])]).filter(([, , t]) => t.length);
   const cur = groupOf(area)?.[0];
   const subTabs = groups.find(([g]) => g === cur)?.[2] || [];
   const areas = classic ? (list.length > 1 ? (
@@ -209,7 +210,10 @@ export default function Root() {
   return (
     <>
       <Header title={`Mariam Coffee · ${title}`} subtitle={`Signed in as ${user.name}`} areas={areas} account={account} />
-      <main>{View ? <View user={user} go={go} /> : null}</main>
+      <main>
+        {isViewOnly(user) && <div className="banner info" role="status" style={{ marginBottom: 12 }}><span>👁 View-only account: you can see everything here, but not change it.</span></div>}
+        {View ? <View user={user} go={go} /> : null}
+      </main>
       <TableTools />
     </>
   );

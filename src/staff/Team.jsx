@@ -10,6 +10,7 @@ const ROLE_HELP = {
   accountant: 'accounting records, sales reports, net profit, salaries',
   manager: 'barista schedules, timesheets, salaries per employee, adds/removes baristas',
   barista: 'clocks in and out (and sees own shifts)',
+  viewer: 'read only: sees the sales, money, salaries, stock and team, changes nothing',
 };
 /** Sends the sign-in details from the website (Resend). */
 async function sendLogin(done, setSent) {
@@ -30,7 +31,7 @@ const COLORS = ['#2a78d6', '#eb6834', '#1baf7a', '#4a3aa7', '#d03b3b', '#b07d12'
 
 export default function Team({ user }) {
   const owner = user.roles.includes('owner');
-  const finance = owner || user.roles.includes('accountant'); // sees and sets pay
+  const finance = owner || user.roles.includes('accountant') || user.roles.includes('viewer'); // sees pay (a viewer only sees)
   const canEdit = owner || user.roles.includes('manager'); // an accountant only views the team
   const [list, setList] = useState(null);
   const [edit, setEdit] = useState(null);

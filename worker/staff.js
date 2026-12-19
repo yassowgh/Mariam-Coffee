@@ -26,7 +26,7 @@ import { TEAM_ROUTES, TEAM_SCHEMA, handleTeam } from './team.js';
 import { ACCOUNTING_ROUTES, ACCOUNTING_SCHEMA, DEFAULT_ACCOUNTS, EXPENSE_COLUMNS, handleAccounting } from './accounting.js';
 import { COOKIE, SESSION_DAYS, hashPassword, newToken, readCookie, sessionCookie, sha256Hex, verifyPassword } from './auth.js';
 
-export const ROLES = ['owner', 'accountant', 'manager', 'barista'];
+export const ROLES = ['owner', 'accountant', 'manager', 'barista', 'viewer'];
 const TZ_OFFSET_MIN = 180; // Türkiye is UTC+3 all year (no daylight saving since 2016)
 const MAX_RECEIPT_BYTES = 4 * 1024 * 1024;
 const MAX_OPEN_HOURS = 16; // an open clock-in older than this counts as "forgot to clock out"
@@ -619,7 +619,11 @@ export async function handleStaff(request, env, path, passwordOk) {
     const m = request.method;
     if (head === 'login' && m === 'POST') return await login(request, env, passwordOk);
     if (head === 'logout' && m === 'POST') return await logout(request, env);
-    const me = await currentUser(request, env);
+    const realMe = await currentUser(request, env);
+    // a viewer (read only): sees what a manager and the accountant see, and can change nothing but their own password and language
+    const viewOnly = !!realMe && rolesOf(realMe).includes('viewer') && !rolesOf(realMe).some((r) => ['owner', 'accountant', 'manager', 'barista'].includes(r));
+    if (viewOnly && m !== 'GET' && !(head === 'me' && (sub === 'password' || sub === 'lang'))) return json({ error: 'This account can only view. Ask the owner to make changes.' }, 403);
+    const me = viewOnly ? { ...realMe, roles: 'viewer,manager,accountant' } : realMe;
     const h = { need, has, fail, json, str, money, isDate, isMonth, audit, body, nowIso, localParts, localToIso, isOwner, newToken, getSetting, setSetting, hashPassword };
     // no sign-in needed: forgotten password and the link from the email
     if (PUBLIC_EMAIL_ROUTES.includes(head) && m === 'POST') return await handlePublicEmail({ head, request, env, h });
@@ -635,7 +639,7 @@ export async function handleStaff(request, env, path, passwordOk) {
         const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
         return json({ user: null, firstRun: !n });
       }
-      return json({ user: publicUser(me) });
+      return json({ user: publicUser(realMe) });
     }
     if (PLANNER_ROUTES.includes(head)) {
       return await handlePlanner({ request, env, head, me, need, isOwner, passwordOk, getSetting, setSetting, audit, fail });

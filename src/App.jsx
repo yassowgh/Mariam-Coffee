@@ -39,7 +39,7 @@ const TABS = [
 /** shell (when signed in): { user, areas, account } from Root.jsx */
 export default function App({ shell }) {
   const owner = !!shell?.user?.roles.includes('owner');
-  const finance = owner || !!shell?.user?.roles.includes('accountant');
+  const finance = owner || !!shell?.user?.roles.includes('accountant') || !!shell?.user?.roles.includes('viewer');
   const tabs = finance ? TABS : TABS.filter(([k]) => k !== 'net' && k !== 'statement');
   const [stage, setStage] = useState('upload');
   const [progress, setProgress] = useState({ msg: '', frac: 0 });

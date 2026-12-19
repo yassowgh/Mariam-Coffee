@@ -36,7 +36,7 @@ const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
 async function salesReader(request, env) {
   const me = await currentUser(request, env).catch(() => null);
   const roles = String(me?.roles || '').split(',');
-  return !!me && (roles.includes('owner') || roles.includes('manager') || roles.includes('accountant'));
+  return !!me && (roles.includes('owner') || roles.includes('manager') || roles.includes('accountant') || roles.includes('viewer'));
 }
 
 /** Saving: owner signed in, the upload password, or the POS computer's upload key. */

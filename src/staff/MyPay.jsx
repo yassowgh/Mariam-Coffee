@@ -15,7 +15,7 @@ const prevMonth = (m) => { const [y, mo] = m.split('-').map(Number); return new 
 /** person: { id, name } to show someone else (managers, accountant, owner); canEdit: correct / add clock times. */
 export default function MyPay({ user, person: personProp = null, canEdit: canEditProp = false }) {
   // managers, the accountant and the owner can open anyone's sheet here (managers and the owner can correct it)
-  const boss = hasRole(user, 'manager', 'accountant');
+  const boss = hasRole(user, 'manager', 'accountant', 'viewer');
   const [people, setPeople] = useState([]);
   const [pick, setPick] = useState('');
   useEffect(() => { if (boss && !personProp) api('users').then((r) => setPeople(r.users.filter((u) => u.active))).catch(() => {}); }, [boss, personProp]);

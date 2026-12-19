@@ -5,6 +5,7 @@ export class ApiError extends Error {
 }
 
 export async function api(path, { method = 'GET', body, raw, type, headers: extra } = {}) {
+  if (viewOnly && method !== 'GET' && !/^(me\/password|me\/lang|logout|login)$/.test(path)) throw new ApiError(403, 'This account can only view. Ask the owner to make changes.');
   let res;
   try {
     res = await fetch(import.meta.env.BASE_URL + 'api/' + path, {
@@ -32,7 +33,12 @@ export const ROLE_LABELS = {
   accountant: 'Accountant',
   manager: 'Manager',
   barista: 'Barista',
+  viewer: 'Viewer (read only)',
 };
+/** A viewer only: sees, never changes (the server refuses too). */
+export const isViewOnly = (user) => !!user && user.roles.includes('viewer') && !user.roles.some((r) => ['owner', 'accountant', 'manager', 'barista'].includes(r));
+let viewOnly = false;
+export const setViewOnly = (v) => { viewOnly = !!v; };
 export const hasRole = (user, ...roles) => !!user && (user.roles.includes('owner') || roles.some((r) => user.roles.includes(r)));
 
 // ---------- display time zone: Türkiye by default, whatever the device's own time zone ----------
