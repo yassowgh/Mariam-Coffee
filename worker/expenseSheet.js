@@ -136,6 +136,26 @@ export function headerIndex(csv) {
   return i >= 0 ? i : 0;
 }
 
+/** The columns of a sheet tab, found by their header names (a column added or deleted in the sheet moves the others):
+ *  date, invoice no., category, description, payment method, then the TL and USD amounts (the two columns after the method,
+ *  unnamed in the export) and notes. A header that cannot be read keeps the old layout. */
+export function sheetColumns(header) {
+  const hd = (header || []).map((c) => String(c || '').trim());
+  const at = (re) => hd.findIndex((c) => re.test(c));
+  const date = at(/^(التاريخ|date|tarih)$/i), cat = at(/تصنيف|category|kategori/i), desc = at(/البيان|description|açıklama/i),
+    method = at(/طريقة الدفع|payment|ödeme/i), no = at(/رقم الفاتورة|invoice|fatura/i), notes = at(/ملاحظات|notes|not/i);
+  if ([date, cat, desc, method].some((x) => x < 0)) return { date: 0, no: 1, cat: 2, desc: 3, method: 4, tl: 5, usd: 6, notes: 7, extra: 8 };
+  const tlAt = at(/المبلغ.*(ليرة|tl|₺)|^(tl|₺|try)$/i), usdAt = at(/(دولار|usd|\$)/i);
+  const tl = tlAt >= 0 ? tlAt : method + 1, usd = usdAt >= 0 ? usdAt : method + 2;
+  const n = notes >= 0 ? notes : Math.max(tl, usd) + 1;
+  return { date, no, cat, desc, method, tl, usd, notes: n, extra: Math.max(date, cat, desc, method, tl, usd, n, no) + 1 };
+}
+export function cellsOf(r, c) {
+  const v = (i) => (i >= 0 ? String(r[i] || '').replace(/\s+/g, ' ').trim() : '');
+  return { d: v(c.date), no: v(c.no), cat: v(c.cat), desc: v(c.desc), method: v(c.method), tl: v(c.tl), usd: v(c.usd), notes: v(c.notes),
+    extra: r.slice(c.extra).map((x) => String(x || '').trim()).filter(Boolean).join(' · ') };
+}
+
 export async function fetchSheet(cfg) {
   const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cfg.id)}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(cfg.tab)}`;
   const res = await fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (MariamCoffee expenses)' }, redirect: 'follow' });
@@ -149,10 +169,11 @@ export async function sheetRows(cfg) {
   const csv = await fetchSheet(cfg);
   const out = [], seen = new Map();
   const hi = headerIndex(csv);
+  const cols = sheetColumns(csv[hi]);
   let section = null; // the month heading the rows are under ("شهر كانون الأول - 2026")
   csv.forEach((r, i) => {
     if (i <= hi) return; // title and header rows
-    const [d, no, cat, desc, method, tl, usd, notes] = r.map((x) => String(x || '').replace(/\s+/g, ' ').trim());
+    const { d, no, cat, desc, method, tl, usd, notes } = cellsOf(r, cols);
     if (!cat && !desc && !tl && !usd) { section = sectionMonth(d) || section; return; }
     if (/الإجمالي|total/i.test(d)) return;
     const { date, unclear } = sheetDate(d, section);
@@ -292,7 +313,11 @@ export async function syncSheet(env, h) {
   }
   // rows gone from the sheet (deleted or edited): their own costs are deleted
   const current = new Set(rows.map((r) => r.key));
+  // many rows leaving at once is the sheet being sorted, filtered or rebuilt, not rows deleted: nothing is deleted, the owner is told
+  const gone = [...known.values()].filter((k) => !current.has(k.key) && LIVE.includes(k.status)).length;
+  if (gone > 5) res.warning = `${gone} rows left the sheet at once: no cost was deleted. Check the sheet (sorted, filtered or rows moved?).`;
   for (const k of known.values()) {
+    if (gone > 5) break;
     if (current.has(k.key) || !LIVE.includes(k.status)) continue;
     if (k.status === 'imported' && k.expense_id) await db.prepare('UPDATE expenses SET deleted = 1, updated_at = ? WHERE id = ? AND import_ref = ?').bind(now, k.expense_id, 'sheet:' + k.key).run();
     await db.prepare("UPDATE sheet_rows SET status = 'removed', detail = ?, changed_at = ? WHERE key = ?").bind(k.status === 'imported' ? `Row no longer in the sheet: its cost #${k.expense_id} was deleted.` : 'Row no longer in the sheet.', now, k.key).run();

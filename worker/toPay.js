@@ -8,7 +8,7 @@
 //   ignored     someone marked it "not a bill" in To fix
 // When the expenses sheet later lists the payment (same amount within 45 days), it is linked to the bill, not a second cost.
 // Everything made here is marked import_ref 'topay:<key>', so "Undo the import" removes it again.
-import { DEFAULT_SHEET, accFor, catFor, catalog, fold, headerIndex, money, sheetDate, parseCsv, sha } from './expenseSheet.js';
+import { DEFAULT_SHEET, accFor, catFor, catalog, fold, headerIndex, money, sheetDate, sheetColumns, cellsOf, parseCsv, sha } from './expenseSheet.js';
 
 export const TOPAY_ROUTES = ['topay'];
 export const TOPAY_SCHEMA = [
@@ -24,12 +24,12 @@ async function readRows(cfg) {
   const text = await res.text();
   if (!res.ok || /^\s*<!doctype html|<html/i.test(text)) throw new Error('The “to pay” tab could not be read: check the sheet is shared “anyone with the link can view” and the tab name.');
   const out = [], seen = new Map();
-  const csv = parseCsv(text), hi = headerIndex(csv);
+  const csv = parseCsv(text), hi = headerIndex(csv), cols = sheetColumns(csv[hi]);
   csv.forEach((r, i) => {
     if (i <= hi) return; // the title and header rows
-    const [d, no, cat, desc, method, tl, usd, notes] = r.map((x) => String(x || '').replace(/\s+/g, ' ').trim());
+    const { d, no, cat, desc, method, tl, usd, notes, extra } = cellsOf(r, cols);
     if (/الإجمالي|total/i.test(d) || (!cat && !desc && !tl && !usd)) return;
-    out.push({ row_no: i + 1, rawDate: d, date: sheetDate(d).date, invoice_no: no, category: cat, description: desc, method, amount: money(tl), usd: money(usd), notes, extra: r.slice(8).filter((x) => String(x || '').trim()).join(' · ') });
+    out.push({ row_no: i + 1, rawDate: d, date: sheetDate(d).date, invoice_no: no, category: cat, description: desc, method, amount: money(tl), usd: money(usd), notes, extra });
   });
   for (const r of out) {
     // the key leaves out the notes: a row that turns DONE is the same bill
@@ -55,6 +55,7 @@ export async function syncToPay(env, h) {
   const owner = await db.prepare("SELECT id FROM users WHERE (',' || roles || ',') LIKE '%,owner,%' ORDER BY id LIMIT 1").first();
   const now = h.nowIso(), today = now.slice(0, 10);
   const res = { rows: rows.length, bills: 0, paid: 0, done: 0, incomplete: 0, unmapped: 0, removed: 0 };
+  const current = new Set(rows.map((r) => r.key)), adopted = new Set();
   const save = (r, status, extra = {}) => db.prepare(`INSERT INTO topay_rows (key, row_no, date, category, description, method, amount, usd, notes, status, expense_id, detail, seen_at, changed_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET row_no = excluded.row_no, notes = excluded.notes, status = excluded.status,
     expense_id = excluded.expense_id, detail = excluded.detail, seen_at = excluded.seen_at,
@@ -86,6 +87,19 @@ export async function syncToPay(env, h) {
     const cat = catFor(map, cats, r.category);
     if (!cat) { await save(r, 'unmapped', { detail: `Category “${r.category || '(empty)'}” is not linked to a category here.` }); res.unmapped++; continue; }
     const acc = accFor(map, accs, r.method);
+    // the same bill under a changed row (its date cleared, a column added or deleted): it keeps its bill
+    if (!k) {
+      const was = [...known.values()].find((x) => x.status === 'bill' && !current.has(x.key) && !adopted.has(x.key) && fold(x.category) === fold(r.category)
+        && fold(x.description) === fold(r.description) && Math.abs((x.amount || 0) - r.amount) <= 1);
+      if (was) {
+        adopted.add(was.key);
+        await db.prepare("UPDATE topay_rows SET status = 'removed', detail = ?, changed_at = ? WHERE key = ?").bind('Row changed in the sheet: its bill moved to the new row.', now, was.key).run();
+        await db.prepare('UPDATE expenses SET import_ref = ?, updated_at = ? WHERE id = ?').bind('topay:' + r.key, now, was.expense_id).run();
+        if (r.date) await db.prepare("UPDATE expenses SET date = ?, due_date = ? WHERE id = ? AND status <> 'paid'").bind(r.date, r.date, was.expense_id).run();
+        await save({ ...r, date: r.date || was.date }, 'bill', { expense_id: was.expense_id, detail: 'Row changed in the sheet: same bill.' });
+        continue;
+      }
+    }
     const due = r.date || k?.date || today;
     // a bill for this row already made (two syncs at once, or a row that was reset): keep it, never a second one
     const mine = await db.prepare("SELECT id, status FROM expenses WHERE deleted = 0 AND import_ref = ? ORDER BY id LIMIT 1").bind('topay:' + r.key).first();
@@ -105,10 +119,14 @@ export async function syncToPay(env, h) {
     res.bills++;
   }
   // rows gone from the sheet: an edited row (same description and category still there) replaces its bill; otherwise it was paid
-  const current = new Set(rows.map((r) => r.key));
+  // (but many bills leaving at once is a change to the sheet's layout, not payments: none is marked paid, the owner is told)
+  const gone = [...known.values()].filter((k) => k.status === 'bill' && !current.has(k.key) && !adopted.has(k.key)).length;
+  const guard = gone > 3;
+  if (guard) res.warning = `${gone} bills left the sheet at once: none was marked paid. Check the “to pay” tab (a column added or deleted?), and mark the paid ones in To pay.`;
   const still = new Set(rows.map((r) => fold(r.category) + '|' + fold(r.description)));
   for (const k of known.values()) {
-    if (current.has(k.key) || ['removed'].includes(k.status)) continue;
+    if (current.has(k.key) || adopted.has(k.key) || ['removed'].includes(k.status)) continue;
+    if (k.status === 'bill' && guard) continue;
     if (k.status === 'bill') {
       if (still.has(fold(k.category) + '|' + fold(k.description))) {
         await db.prepare("UPDATE expenses SET deleted = 1, updated_at = ? WHERE id = ? AND import_ref = ? AND status <> 'paid'").bind(now, k.expense_id, 'topay:' + k.key).run();

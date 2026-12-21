@@ -1,0 +1,27 @@
+// TEMPORARY (removed after use): undo what today's sheet changes did (bills marked paid / costs deleted because their rows "left" the sheet).
+export async function tmpOps(request, env) {
+  const db = env.DB;
+  const b = await request.json().catch(() => ({}));
+  const since = b.since || '2026-12-21';
+  const paid = (await db.prepare(`SELECT t.key, t.description, t.amount, t.changed_at, t.detail, e.id, e.status, e.paid_date, e.deleted FROM topay_rows t JOIN expenses e ON e.id = t.expense_id
+    WHERE t.detail LIKE 'Left the sheet%' AND t.changed_at >= ?`).bind(since).all()).results;
+  const removed = (await db.prepare(`SELECT s.key, s.row_no, s.description, s.amount, s.changed_at, s.detail, s.expense_id FROM sheet_rows s WHERE s.status = 'removed' AND s.changed_at >= ?`).bind(since).all()).results;
+  const toPayRemoved = (await db.prepare(`SELECT key, description, amount, changed_at, detail, expense_id FROM topay_rows WHERE status = 'removed' AND changed_at >= ?`).bind(since).all()).results;
+  const status = { toPay: await db.prepare("SELECT value FROM settings WHERE key = 'toPayStatus'").first().catch(() => null), sheet: await db.prepare("SELECT value FROM settings WHERE key = 'expenseSheetStatus'").first().catch(() => null) };
+  if (b.action === 'look') return { paid, removed, toPayRemoved, status };
+  if (b.action === 'undo') {
+    const now = new Date().toISOString();
+    let bills = 0, costs = 0;
+    for (const p of paid) {
+      await db.prepare("UPDATE expenses SET status = 'scheduled', paid_date = NULL, updated_at = ? WHERE id = ? AND status = 'paid'").bind(now, p.id).run();
+      await db.prepare("UPDATE topay_rows SET status = 'bill', detail = NULL, changed_at = ? WHERE key = ?").bind(now, p.key).run();
+      bills++;
+    }
+    for (const r of removed) {
+      if (r.expense_id && /cost #\d+ was deleted/.test(r.detail || '')) { await db.prepare('UPDATE expenses SET deleted = 0, updated_at = ? WHERE id = ? AND import_ref = ?').bind(now, r.expense_id, 'sheet:' + r.key).run(); costs++; }
+      await db.prepare("UPDATE sheet_rows SET status = ?, detail = NULL, changed_at = ? WHERE key = ?").bind(r.expense_id && /cost #/.test(r.detail || '') ? 'imported' : 'unmapped', now, r.key).run();
+    }
+    return { bills, costs };
+  }
+  return { error: 'unknown action' };
+}
