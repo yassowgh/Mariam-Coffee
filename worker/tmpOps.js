@@ -19,5 +19,12 @@ export async function tmpOps(request, env) {
     const { syncSheet } = await import('./expenseSheet.js');
     return { toPay: await syncToPay(env, h), sheet: await syncSheet(env, h) };
   }
+  if (b.action === 'fix804') {
+    const r = await db.prepare("UPDATE expenses SET date = '2026-12-18', due_date = CASE WHEN due_date = '2026-18-12' THEN '2026-12-18' ELSE due_date END WHERE id = 804 AND date = '2026-18-12'").run();
+    const t = await db.prepare("UPDATE topay_rows SET date = '2026-12-18' WHERE date = '2026-18-12'").run();
+    const pays = (await db.prepare("SELECT id, name, amount, date, kind, employee, employee_user_id, salary_month, status FROM expenses WHERE deleted = 0 AND (salary_month IN ('2026-11', '2026-12') OR ((employee_user_id IS NOT NULL OR coalesce(employee, '') <> '' OR kind = 'advance') AND date >= '2026-11-01'))").all()).results;
+    const dup = (await db.prepare("SELECT id, name, amount, date, due_date, paid_date, status, import_ref FROM expenses WHERE deleted = 0 AND name LIKE '%الكروسان%'").all()).results;
+    return { fixed: r.meta.changes, rows: t.meta.changes, pays, dup };
+  }
   return { error: 'unknown action' };
 }
