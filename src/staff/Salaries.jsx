@@ -183,7 +183,7 @@ export default function Salaries({ user }) {
               <div className="table-wrap"><table>
                 <thead><tr><th>Date</th><th>What</th><th>Status</th><th className="r">Amount</th></tr></thead>
                 <tbody>{detail.payments.map((p) => (
-                  <tr key={p.id}><td>{p.date ? longDate(p.date) : '–'}</td><td>{p.name}{p.kind === 'advance' && <span className="pill" style={{ marginLeft: 6 }}>advance</span>}</td>
+                  <tr key={p.id}><td>{p.date ? longDate(p.date) : '–'}</td><td>{p.name}{p.kind === 'advance' && <span className="pill" style={{ marginLeft: 6 }}>advance</span>}{p.salary_month && p.salary_month !== (p.date || '').slice(0, 7) && <span className="pill" style={{ marginLeft: 6 }} title="Paid in another month, counted for this month’s salary">for {monthLabel(p.salary_month)}</span>}</td>
                     <td>{p.status === 'paid' ? 'paid' : p.status === 'scheduled' ? `due ${longDate(p.due_date)}` : 'unpaid'}</td><td className="r num">{money2(p.amount + (p.fees || 0))}</td></tr>))}</tbody>
               </table></div>
             ) : <p className="muted">No salary payments or advances recorded for this month.</p>}

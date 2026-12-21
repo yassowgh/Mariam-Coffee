@@ -12,5 +12,12 @@ export async function tmpOps(request, env) {
     const bad = (await db.prepare("SELECT id, name, date, paid_date, amount, import_ref FROM expenses WHERE deleted = 0 AND (date NOT GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]' OR substr(date,6,2) > '12')").all()).results;
     return { rows, users, payroll, bad };
   }
+  if (b.action === 'sync') {
+    const { jobHelpers } = await import('./staff.js');
+    const h = await jobHelpers(env);
+    const { syncToPay } = await import('./toPay.js');
+    const { syncSheet } = await import('./expenseSheet.js');
+    return { toPay: await syncToPay(env, h), sheet: await syncSheet(env, h) };
+  }
   return { error: 'unknown action' };
 }

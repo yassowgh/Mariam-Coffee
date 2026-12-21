@@ -8,7 +8,7 @@
 //   ignored     someone marked it "not a bill" in To fix
 // When the expenses sheet later lists the payment (same amount within 45 days), it is linked to the bill, not a second cost.
 // Everything made here is marked import_ref 'topay:<key>', so "Undo the import" removes it again.
-import { DEFAULT_SHEET, accFor, catFor, catalog, fold, headerIndex, isoDate, money, parseCsv, sha } from './expenseSheet.js';
+import { DEFAULT_SHEET, accFor, catFor, catalog, fold, headerIndex, money, sheetDate, parseCsv, sha } from './expenseSheet.js';
 
 export const TOPAY_ROUTES = ['topay'];
 export const TOPAY_SCHEMA = [
@@ -29,7 +29,7 @@ async function readRows(cfg) {
     if (i <= hi) return; // the title and header rows
     const [d, no, cat, desc, method, tl, usd, notes] = r.map((x) => String(x || '').replace(/\s+/g, ' ').trim());
     if (/الإجمالي|total/i.test(d) || (!cat && !desc && !tl && !usd)) return;
-    out.push({ row_no: i + 1, rawDate: d, date: isoDate(d), invoice_no: no, category: cat, description: desc, method, amount: money(tl), usd: money(usd), notes, extra: r.slice(8).filter((x) => String(x || '').trim()).join(' · ') });
+    out.push({ row_no: i + 1, rawDate: d, date: sheetDate(d).date, invoice_no: no, category: cat, description: desc, method, amount: money(tl), usd: money(usd), notes, extra: r.slice(8).filter((x) => String(x || '').trim()).join(' · ') });
   });
   for (const r of out) {
     // the key leaves out the notes: a row that turns DONE is the same bill
@@ -74,7 +74,11 @@ export async function syncToPay(env, h) {
     if (k && ['ignored', 'done', 'paid'].includes(k.status)) { await db.prepare('UPDATE topay_rows SET row_no = ?, notes = ?, seen_at = ? WHERE key = ?').bind(r.row_no, r.notes, now, r.key).run(); continue; }
     if (k?.status === 'bill') {
       if (isDone(r.notes)) { await markPaid(k); await save(r, 'paid', { expense_id: k.expense_id, detail: `Marked DONE in the sheet: bill #${k.expense_id} paid.` }); res.paid++; }
-      else await db.prepare('UPDATE topay_rows SET row_no = ?, notes = ?, seen_at = ? WHERE key = ?').bind(r.row_no, r.notes, now, r.key).run();
+      else {
+        await db.prepare('UPDATE topay_rows SET row_no = ?, notes = ?, date = coalesce(?, date), seen_at = ? WHERE key = ?').bind(r.row_no, r.notes, r.date, now, r.key).run();
+        // a date read wrong before (12/18/2026 read as day/month): the bill follows
+        if (r.date && k.date && r.date !== k.date && k.expense_id) await db.prepare("UPDATE expenses SET date = CASE WHEN date = ? THEN ? ELSE date END, due_date = CASE WHEN due_date = ? THEN ? ELSE due_date END, updated_at = ? WHERE id = ? AND status <> 'paid'").bind(k.date, r.date, k.date, r.date, now, k.expense_id).run();
+      }
       continue;
     }
     if (isDone(r.notes)) { await save(r, 'done', { detail: 'DONE in the sheet when first read: already paid, no bill made.' }); res.done++; continue; }

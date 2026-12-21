@@ -30,7 +30,7 @@ export const ACCOUNTING_SCHEMA = [
 ];
 export const EXPENSE_COLUMNS = ['name TEXT', "status TEXT NOT NULL DEFAULT 'paid'", 'due_date TEXT', 'paid_date TEXT', 'account_id INTEGER',
   'payee TEXT', 'payee_type TEXT', 'employee TEXT', 'employee_user_id INTEGER', "kind TEXT NOT NULL DEFAULT 'regular'",
-  'fees REAL NOT NULL DEFAULT 0', 'paid_by TEXT', "currency TEXT NOT NULL DEFAULT 'TRY'", 'loan_account_id INTEGER', 'import_ref TEXT', 'updated_at TEXT'];
+  'fees REAL NOT NULL DEFAULT 0', 'paid_by TEXT', "currency TEXT NOT NULL DEFAULT 'TRY'", 'loan_account_id INTEGER', 'import_ref TEXT', 'updated_at TEXT', 'salary_month TEXT'];
 export const DEFAULT_ACCOUNTS = [['Cash - TRY', 'cash'], ['Ziraat - Mustafa', 'bank'], ['Finans Turkiye - Old Co.', 'bank'],
   ['Yaman - Yapı Kredi', 'bank'], ['İsra - Kuveyt Türk', 'bank'], ['EMA - Ziraat Bank', 'bank']];
 
@@ -186,6 +186,7 @@ async function clean(db, b, h, { partial = false, current = null } = {}) {
   if (!partial || 'fees' in b) { const f = h.money(b.fees || 0); out.fees = Number.isFinite(f) && f > 0 ? f : 0; }
   for (const [k, n] of [['payee', 120], ['payee_type', 40], ['employee', 80], ['paid_by', 60], ['reason', 1000]]) if (!partial || k in b) out[k] = h.str(b[k], n) || null;
   if (!partial || 'employee_user_id' in b) out.employee_user_id = Number(b.employee_user_id) || null;
+  if ('salary_month' in b) out.salary_month = h.isMonth(b.salary_month) ? b.salary_month : null;
   if (!partial || 'receipt' in b) out.receipt = b.receipt && /^r_[a-f0-9]{32}$/.test(b.receipt) ? b.receipt : null;
   if (!partial || 'status' in b || 'account_id' in b || 'paid_date' in b || 'due_date' in b) {
     if (status === 'paid') {
@@ -386,8 +387,9 @@ async function salaries({ request, env, me, h }) {
     db.prepare('SELECT id, name, username, roles, active, rate, pay_type, monthly_salary, start_date FROM users').all(),
     db.prepare('SELECT id, user_id, in_at, out_at, edited_by, note FROM attendance WHERE in_at >= ? AND in_at < ?').bind(fromIso, toIso).all(),
     db.prepare('SELECT user_id, date, start, end FROM shifts WHERE date >= ? AND date < ?').bind(first, next).all(),
-    db.prepare(`${SELECT} WHERE e.deleted = 0 AND coalesce(NULLIF(e.date, ''), e.paid_date) >= ? AND coalesce(NULLIF(e.date, ''), e.paid_date) < ?
-      AND (e.kind = 'advance' OR e.employee_user_id IS NOT NULL OR (e.employee IS NOT NULL AND e.employee <> '') OR c.name LIKE 'Salar%')`).bind(first, next).all(),
+    // a payment counts in the month whose salary it is (salary_month: "salary for November" paid in December), else the month it was paid in
+    db.prepare(`${SELECT} WHERE e.deleted = 0 AND (e.salary_month = ? OR (coalesce(e.salary_month, '') = '' AND coalesce(NULLIF(e.date, ''), e.paid_date) >= ? AND coalesce(NULLIF(e.date, ''), e.paid_date) < ?))
+      AND (e.kind = 'advance' OR e.employee_user_id IS NOT NULL OR (e.employee IS NOT NULL AND e.employee <> '') OR c.name LIKE 'Salar%')`).bind(month, first, next).all(),
   ]);
   await db.prepare(PAY_HISTORY_SCHEMA).run();
   const history = (await db.prepare('SELECT user_id, month, pay_type, monthly_salary, rate FROM pay_history ORDER BY user_id, month').all()).results;

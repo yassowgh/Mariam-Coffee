@@ -44,6 +44,89 @@ export function parseCsv(text) {
 }
 export const money = (v) => { const t = String(v || '').replace(/[^\d.,-]/g, ''); if (!t) return null; const n = Number(t.replace(/,/g, '')); return Number.isFinite(n) && n !== 0 ? Math.round(n * 100) / 100 : null; };
 export const isoDate = (v) => { const m = String(v || '').trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : null; };
+
+// month names (Levantine Arabic, Egyptian Arabic, English, Turkish) → 1..12
+const MONTHS = [['كانون الثاني', 1], ['تشرين الثاني', 11], ['تشرين الأول', 10], ['تشرين الاول', 10], ['كانون الأول', 12], ['كانون الاول', 12],
+  ['شباط', 2], ['آذار', 3], ['اذار', 3], ['نيسان', 4], ['أيار', 5], ['ايار', 5], ['حزيران', 6], ['تموز', 7], ['آب', 8], ['أيلول', 9], ['ايلول', 9],
+  ['يناير', 1], ['فبراير', 2], ['مارس', 3], ['أبريل', 4], ['ابريل', 4], ['مايو', 5], ['يونيو', 6], ['يوليو', 7], ['أغسطس', 8], ['اغسطس', 8],
+  ['سبتمبر', 9], ['أكتوبر', 10], ['اكتوبر', 10], ['نوفمبر', 11], ['ديسمبر', 12],
+  ['january', 1], ['february', 2], ['march', 3], ['april', 4], ['may', 5], ['june', 6], ['july', 7], ['august', 8], ['september', 9], ['october', 10], ['november', 11], ['december', 12],
+  ['ocak', 1], ['şubat', 2], ['subat', 2], ['mart', 3], ['nisan', 4], ['mayıs', 5], ['haziran', 6], ['temmuz', 7], ['ağustos', 8], ['eylül', 9], ['ekim', 10], ['kasım', 11], ['aralık', 12],
+  ['jan', 1], ['feb', 2], ['mar', 3], ['apr', 4], ['jun', 6], ['jul', 7], ['aug', 8], ['sep', 9], ['sept', 9], ['oct', 10], ['nov', 11], ['dec', 12]];
+const ARABIC_LETTER = '\u0600-\u06ff';
+/** The first month named in a text, as YYYY-MM (the year written next to it, else `year`), or null. */
+export function namedMonth(text, year) {
+  const t = String(text || '').toLowerCase();
+  let best = null;
+  for (const [name, n] of MONTHS) {
+    // a whole word (Arabic words may carry ل / ب / من in front: "لشهر", "بشهر")
+    const re = new RegExp(`(^|[^a-z${ARABIC_LETTER}çğıöşü])(?:ل|ب)?${name.replace(/\s+/g, '\\s+')}(?![a-z${ARABIC_LETTER}çğıöşü])\\.?(?:\\s*[-/]?\\s*(\\d{4}))?`, 'i');
+    const m = re.exec(t);
+    if (m && (!best || m.index < best.at || (m.index === best.at && name.length > best.len))) best = { at: m.index, len: name.length, n, y: m[2] ? Number(m[2]) : year };
+  }
+  return best && best.y ? `${best.y}-${String(best.n).padStart(2, '0')}` : null;
+}
+/** A month heading row of the sheet ("شهر كانون الأول - 2026") → "2026-12", else null. */
+export function sectionMonth(cell) {
+  const t = String(cell || '').trim();
+  if (/\d{1,2}[/.-]\d{1,2}[/.-]\d{4}/.test(t)) return null;
+  const y = t.match(/(20\d\d)/);
+  return y ? namedMonth(t, Number(y[1])) : null;
+}
+/** A sheet date: day/month/year, but month/day/year where the sheet writes it that way (a part above 12, or the month
+ *  of the heading the row is under). A date that fits neither the heading's month way gives { unclear }. */
+export function sheetDate(v, section) {
+  const m = String(v || '').trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (!m) return { date: null };
+  const [a, b, y] = [Number(m[1]), Number(m[2]), m[3]];
+  const make = (mo, d) => (mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(Number(y), mo, 0)).getUTCDate() ? `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}` : null);
+  const dm = make(b, a), md = make(a, b); // day/month, month/day
+  if (!dm || !md) return { date: dm || md };
+  if (dm === md) return { date: dm };
+  if (section) {
+    if (dm.startsWith(section)) return { date: dm };
+    if (md.startsWith(section)) return { date: md };
+    return { date: null, unclear: `the date “${v}” is not in ${section} (the month heading it is under): write it as day/month/year` };
+  }
+  // no heading: the way that gives the date nearer to today
+  const today = Date.now(), far = (x) => Math.abs(Date.parse(x + 'T12:00:00Z') - today);
+  return { date: far(md) < far(dm) ? md : dm };
+}
+
+// salary rows: who was paid, an advance (سلفة) or a salary payment, and which month's salary it is
+const fa = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u0652]/g, '').replace(/ı/g, 'i')
+  .replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').trim();
+// how staff names are written in Arabic in the sheet (Latin first name → Arabic spellings)
+export const ARABIC_NAMES = { basel: ['باسل'], essa: ['عيسى', 'عيسي', 'عيسا'], eisa: ['عيسى', 'عيسي'], isa: ['عيسى'], jawad: ['جواد'], abrar: ['ابرار', 'أبرار'],
+  tayeb: ['طيب', 'الطيب'], tayyeb: ['طيب', 'الطيب'], ahmed: ['احمد', 'أحمد'], ahmad: ['احمد', 'أحمد'], yaman: ['يمان'], mariam: ['مريم'], maryam: ['مريم'] };
+export const isSalaryCategory = (label) => /رواتب|راتب|salar|maa[sş]/i.test(String(label || ''));
+/** { user_id, employee, kind, salary_month } for a salary row of the sheet (null when it is not one). */
+export function salaryInfo(r, people) {
+  if (!isSalaryCategory(r.category) || !r.date) return null;
+  const text = `${r.description || ''} ${r.notes || ''}`;
+  const words = fa(text).split(/[^a-z0-9\u0600-\u06ff]+/).filter(Boolean).flatMap((w) => (w.length > 3 && /^[لب]/.test(w) ? [w, w.slice(1)] : [w]));
+  const has = (n) => words.includes(fa(n));
+  let hit = null;
+  for (const p of people) {
+    const first = fa(p.name).split(/\s+/)[0];
+    const names = [fa(p.name), first, ...(ARABIC_NAMES[first] || []).map(fa)];
+    if (fa(text).includes(fa(p.name)) || names.slice(1).some(has)) { if (hit && hit.id !== p.id) { hit = 'many'; break; } hit = p; }
+  }
+  const advance = /سلف|avans|advance/i.test(text);
+  let employee = null;
+  if (hit && hit !== 'many') employee = hit.name;
+  else if (!hit) {
+    // a name that is not in Team: "سلفة لمريم", "دفعة لراتب يمان", "Gönül Salary - of October"
+    const m = text.match(/(?:سلفة|سلفه|راتب|لراتب)\s+(?:راتب\s+)?ل?([\u0600-\u06ff]{2,})/) || text.match(/^\s*([^\s\d-]{2,})\s+salary/i);
+    if (m) employee = m[1].replace(/^ل(?=[\u0600-\u06ff]{3,})/, '').replace(/^راتب$/, '') || null;
+  }
+  const y = Number(r.date.slice(0, 4)), mo = Number(r.date.slice(5, 7));
+  let month = namedMonth(text, y);
+  if (month && month > r.date.slice(0, 7)) month = `${y - 1}${month.slice(4)}`; // "November" written in January = last year's
+  // no month named: an advance or a salary payment is for the month before the one it was paid in (the owner's rule)
+  if (!month) month = mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, '0')}`;
+  return { user_id: hit && hit !== 'many' ? hit.id : null, employee: employee ? employee.slice(0, 80) : null, kind: advance ? 'advance' : 'regular', salary_month: month };
+}
 export async function sha(s) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join(''); }
 
 /** The index of the header row (the one with "التاريخ" / "تصنيف المصروف" / "Date"); rows after it are data.
@@ -66,11 +149,14 @@ export async function sheetRows(cfg) {
   const csv = await fetchSheet(cfg);
   const out = [], seen = new Map();
   const hi = headerIndex(csv);
+  let section = null; // the month heading the rows are under ("شهر كانون الأول - 2026")
   csv.forEach((r, i) => {
     if (i <= hi) return; // title and header rows
     const [d, no, cat, desc, method, tl, usd, notes] = r.map((x) => String(x || '').replace(/\s+/g, ' ').trim());
-    if (/الإجمالي|total/i.test(d) || (!cat && !desc && !tl && !usd)) return;
-    out.push({ row_no: i + 1, rawDate: d, date: isoDate(d), invoice_no: no, category: cat, description: desc, method, amount: money(tl), usd: money(usd), notes });
+    if (!cat && !desc && !tl && !usd) { section = sectionMonth(d) || section; return; }
+    if (/الإجمالي|total/i.test(d)) return;
+    const { date, unclear } = sheetDate(d, section);
+    out.push({ row_no: i + 1, rawDate: d, date, unclear, invoice_no: no, category: cat, description: desc, method, amount: money(tl), usd: money(usd), notes });
   });
   for (const r of out) {
     const base = await sha(JSON.stringify([r.rawDate, r.category, r.description, r.method, r.amount, r.usd, r.notes]));
@@ -108,6 +194,40 @@ export function accFor(cfg, accs, label) {
   return hits.length && (hits.length === 1 || hits[0].n > hits[1].n) ? hits[0].id : null;
 }
 
+/** A row already brought in: its cost follows the date read now (December was once read as day/month) and, for a salary row,
+ *  the employee, advance and salary month. A cost made for the row is updated; a cost it was linked to only gets what is empty
+ *  (and its payment date, when that came from the row). */
+async function fixKnown(db, k, r, sal, now, res) {
+  const e = await db.prepare('SELECT id, date, paid_date, status, employee, employee_user_id, kind, salary_month, import_ref FROM expenses WHERE id = ? AND deleted = 0').bind(k.expense_id).first();
+  if (!e) return;
+  const own = e.import_ref === 'sheet:' + k.key;
+  const set = {};
+  if (k.date && k.date !== r.date) {
+    if (own) { if (e.date !== r.date) set.date = r.date; if (e.paid_date === k.date) set.paid_date = r.date; }
+    else {
+      if (e.paid_date === k.date) set.paid_date = r.date;
+      // a Drive invoice's cost took the row's date
+      if (e.date === k.date && (await db.prepare(`SELECT 1 FROM invoices WHERE expense_id = ? AND raw LIKE '%"drive"%' LIMIT 1`).bind(e.id).first())) set.date = r.date;
+    }
+  }
+  if (sal) {
+    if (own) {
+      if ((e.employee || null) !== sal.employee) set.employee = sal.employee;
+      if ((e.employee_user_id || null) !== sal.user_id) set.employee_user_id = sal.user_id;
+      if (e.kind !== sal.kind) set.kind = sal.kind;
+      if ((e.salary_month || null) !== sal.salary_month) set.salary_month = sal.salary_month;
+    } else if (!e.employee && !e.employee_user_id) {
+      Object.assign(set, { employee: sal.employee, employee_user_id: sal.user_id, salary_month: e.salary_month || sal.salary_month });
+      if (sal.kind === 'advance' && e.kind === 'regular') set.kind = 'advance';
+    }
+  }
+  const keys = Object.keys(set);
+  if (!keys.length) return;
+  await db.prepare(`UPDATE expenses SET ${keys.map((x) => `${x} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).bind(...keys.map((x) => set[x]), now, e.id).run();
+  if (set.date || set.paid_date) res.redated++;
+  if (keys.some((x) => !['date', 'paid_date'].includes(x))) res.salaries++;
+}
+
 /** Read the sheet and bring the costs up to date. */
 export async function syncSheet(env, h) {
   const db = env.DB;
@@ -125,19 +245,22 @@ export async function syncSheet(env, h) {
   const known = new Map((await db.prepare('SELECT * FROM sheet_rows').all()).results.map((r) => [r.key, r]));
   const owner = await db.prepare("SELECT id FROM users WHERE (',' || roles || ',') LIKE '%,owner,%' ORDER BY id LIMIT 1").first();
   const now = h.nowIso();
-  const res = { rows: rows.length, imported: 0, linked: 0, check: 0, incomplete: 0, unmapped: 0, removed: 0 };
+  const res = { rows: rows.length, imported: 0, linked: 0, check: 0, incomplete: 0, unmapped: 0, removed: 0, redated: 0, salaries: 0 };
   const taken = new Set((await db.prepare("SELECT expense_id FROM sheet_rows WHERE expense_id IS NOT NULL AND status IN ('imported', 'linked')").all()).results.map((r) => r.expense_id));
   const save = (r, status, extra = {}) => db.prepare(`INSERT INTO sheet_rows (key, row_no, date, category, description, method, amount, usd, notes, status, expense_id, detail, seen_at, changed_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET row_no = excluded.row_no, status = excluded.status, expense_id = excluded.expense_id,
     detail = excluded.detail, seen_at = excluded.seen_at, changed_at = CASE WHEN sheet_rows.status = excluded.status THEN sheet_rows.changed_at ELSE excluded.changed_at END`)
     .bind(r.key, r.row_no, r.date, r.category, r.description, r.method, r.amount, r.usd, r.notes, status, extra.expense_id ?? null, extra.detail ?? null, now, now).run();
 
+  const people = (await db.prepare('SELECT id, name FROM users').all()).results;
   for (const r of rows) {
     const k = known.get(r.key);
     if (k && ['imported', 'linked', 'ignored'].includes(k.status)) {
-      await db.prepare('UPDATE sheet_rows SET row_no = ?, seen_at = ? WHERE key = ?').bind(r.row_no, now, r.key).run();
+      await db.prepare('UPDATE sheet_rows SET row_no = ?, date = coalesce(?, date), seen_at = ? WHERE key = ?').bind(r.row_no, r.date, now, r.key).run();
+      if (k.expense_id && r.date) await fixKnown(db, k, r, salaryInfo(r, people), now, res);
       continue;
     }
+    if (r.unclear) { await save(r, 'incomplete', { detail: r.unclear }); res.incomplete++; continue; }
     if (k && k.status === 'check' && !k.detail?.startsWith('Several')) { await db.prepare('UPDATE sheet_rows SET row_no = ?, seen_at = ? WHERE key = ?').bind(r.row_no, now, r.key).run(); res.check++; continue; }
     const missing = [!r.date && 'no date', !r.amount && (r.usd ? `only a USD amount ($${r.usd}): write the TL amount` : 'no amount'), !r.method && 'no payment method'].filter(Boolean);
     if (missing.length) { await save(r, 'incomplete', { detail: missing.join('; ') }); res.incomplete++; continue; }
@@ -158,11 +281,12 @@ export async function syncSheet(env, h) {
       await save(r, 'linked', { expense_id: e.id, detail: `Already recorded: #${e.id} “${e.name}” (${e.amount} TL, ${e.date}).` }); res.linked++; continue;
     }
     if (cands.length > 1) { await save(r, 'check', { detail: `Several costs could be this row: ${cands.map((e) => `#${e.id} “${e.name}” ${e.amount} TL ${e.date}`).join('; ')}. Choose one, or make a new cost.` }); res.check++; continue; }
-    const ins = await db.prepare(`INSERT INTO expenses (name, category_id, amount, date, status, paid_date, account_id, reason, kind, import_ref, created_at, user_id, currency)
-      VALUES (?, ?, ?, ?, 'paid', ?, ?, ?, 'regular', ?, ?, ?, 'TRY')`)
+    const sal = salaryInfo(r, people);
+    const ins = await db.prepare(`INSERT INTO expenses (name, category_id, amount, date, status, paid_date, account_id, reason, kind, import_ref, created_at, user_id, currency,
+      employee, employee_user_id, salary_month) VALUES (?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?, 'TRY', ?, ?, ?)`)
       .bind((r.description || r.category || 'Expense').slice(0, 160), cat, r.amount, r.date, r.date, acc,
         [`Expenses sheet row ${r.row_no}`, r.category, r.usd ? `$${r.usd}` : '', r.invoice_no ? `invoice ${r.invoice_no}` : '', r.notes].filter(Boolean).join(' · ').slice(0, 500),
-        'sheet:' + r.key, now, owner?.id || 0).run();
+        sal?.kind || 'regular', 'sheet:' + r.key, now, owner?.id || 0, sal?.employee ?? null, sal?.user_id ?? null, sal?.salary_month ?? null).run();
     taken.add(ins.meta.last_row_id);
     await save(r, 'imported', { expense_id: ins.meta.last_row_id }); res.imported++;
   }
