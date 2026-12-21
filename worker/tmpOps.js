@@ -8,6 +8,15 @@ export async function tmpOps(request, env) {
   const removed = (await db.prepare(`SELECT s.key, s.row_no, s.description, s.amount, s.changed_at, s.detail, s.expense_id FROM sheet_rows s WHERE s.status = 'removed' AND s.changed_at >= ?`).bind(since).all()).results;
   const toPayRemoved = (await db.prepare(`SELECT key, description, amount, changed_at, detail, expense_id FROM topay_rows WHERE status = 'removed' AND changed_at >= ?`).bind(since).all()).results;
   const status = { toPay: await db.prepare("SELECT value FROM settings WHERE key = 'toPayStatus'").first().catch(() => null), sheet: await db.prepare("SELECT value FROM settings WHERE key = 'expenseSheetStatus'").first().catch(() => null) };
+  if (b.action === 'sync') {
+    const { jobHelpers } = await import('./staff.js');
+    const h = await jobHelpers(env);
+    const { syncToPay } = await import('./toPay.js');
+    const { syncSheet } = await import('./expenseSheet.js');
+    const toPay = await syncToPay(env, h), sheet = await syncSheet(env, h);
+    const bills = (await db.prepare("SELECT t.description, t.amount, t.status, e.id, e.status AS e_status, e.deleted FROM topay_rows t LEFT JOIN expenses e ON e.id = t.expense_id WHERE t.status IN ('bill', 'paid', 'incomplete', 'unmapped') AND t.seen_at >= ?").bind(new Date(Date.now() - 600e3).toISOString()).all()).results;
+    return { toPay, sheet, bills };
+  }
   if (b.action === 'look') return { paid, removed, toPayRemoved, status };
   if (b.action === 'undo') {
     const now = new Date().toISOString();
