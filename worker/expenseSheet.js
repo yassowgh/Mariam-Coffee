@@ -250,7 +250,7 @@ async function fixKnown(db, k, r, sal, now, res) {
 }
 
 /** Read the sheet and bring the costs up to date. */
-export async function syncSheet(env, h) {
+export async function syncSheet(env, h, opts = {}) {
   const db = env.DB;
   await db.batch(SHEET_SCHEMA.map((q) => db.prepare(q)));
   const cfg = { ...DEFAULT_SHEET, ...((await h.getSetting(db, 'expenseSheet')) || {}) };
@@ -315,9 +315,10 @@ export async function syncSheet(env, h) {
   const current = new Set(rows.map((r) => r.key));
   // many rows leaving at once is the sheet being sorted, filtered or rebuilt, not rows deleted: nothing is deleted, the owner is told
   const gone = [...known.values()].filter((k) => !current.has(k.key) && LIVE.includes(k.status)).length;
-  if (gone > 5) res.warning = `${gone} rows left the sheet at once: no cost was deleted. Check the sheet (sorted, filtered or rows moved?).`;
+  const guard = gone > 5 && !opts.force;
+  if (guard) res.warning = `${gone} rows left the sheet at once: no cost was deleted. Check the sheet (sorted, filtered or rows moved?).`;
   for (const k of known.values()) {
-    if (gone > 5) break;
+    if (guard) break;
     if (current.has(k.key) || !LIVE.includes(k.status)) continue;
     if (k.status === 'imported' && k.expense_id) await db.prepare('UPDATE expenses SET deleted = 1, updated_at = ? WHERE id = ? AND import_ref = ?').bind(now, k.expense_id, 'sheet:' + k.key).run();
     await db.prepare("UPDATE sheet_rows SET status = 'removed', detail = ?, changed_at = ? WHERE key = ?").bind(k.status === 'imported' ? `Row no longer in the sheet: its cost #${k.expense_id} was deleted.` : 'Row no longer in the sheet.', now, k.key).run();
