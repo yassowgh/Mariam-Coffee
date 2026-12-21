@@ -16,6 +16,7 @@ const change = (a, b) => (b ? (a - b) / Math.abs(b) : null);
 export default function ProductPage({ ctx, id, onBack, backLabel }) {
   const { model, filters, basis, invs, prevInvs, openProduct } = ctx;
   const [metric, setMetric] = useState('qty'); // month tracker chart: 'qty' | 'value' | 'profit'
+  const [openMonth, setOpenMonth] = useState(null); // a month clicked in the tracker: its days below
   const hasCosts = model.hasCosts;
 
   const d = useMemo(() => {
@@ -187,6 +188,7 @@ export default function ProductPage({ ctx, id, onBack, backLabel }) {
           }))} />
         <div style={{ marginTop: 14 }}>
           <DataTable exportName={`item-${id}-by-month`} rows={d.track} defaultSort={{ key: 'key', dir: 'desc' }} pageSize={60}
+            onRowClick={(r) => setOpenMonth(openMonth === r.key ? null : r.key)} footerNote="click a month for its days"
             columns={[
               { key: 'key', label: 'Month', fmt: monthLabel },
               { key: 'qty', label: 'Qty', align: 'r', fmt: dec1, total: 'sum' },
@@ -206,6 +208,7 @@ export default function ProductPage({ ctx, id, onBack, backLabel }) {
               ...(hasCosts ? [{ key: 'rrProfit', label: 'Run rate profit', align: 'r', fmt: (v) => (v == null ? '–' : money(v)) }] : []),
             ]} />
           <p className="faint" style={{ fontSize: 12, margin: '6px 0 0' }}>“vs prev” for an unfinished month uses its run rate.</p>
+          {openMonth && <MonthDays ctx={ctx} id={id} month={openMonth} onClose={() => setOpenMonth(null)} />}
         </div>
       </div>
 
@@ -219,6 +222,59 @@ export default function ProductPage({ ctx, id, onBack, backLabel }) {
       <div className="grid two">
         <div className="card"><div className="card-head"><h2>Quantity by hour</h2></div><BarLineChart data={d.hours} height={200} yFmt={(v) => dec1(v)} /></div>
         <div className="card"><div className="card-head"><h2>Quantity by weekday</h2></div><BarLineChart data={d.wd} height={200} yFmt={(v) => dec1(v)} /></div>
+      </div>
+    </div>
+  );
+}
+
+/** One month of a product, day by day (whatever dates are chosen above). */
+function MonthDays({ ctx, id, month, onClose }) {
+  const { model, filters, basis } = ctx;
+  const hasCosts = model.hasCosts;
+  const rows = useMemo(() => {
+    const byDay = new Map();
+    for (const inv of model.invoices) {
+      if (inv.month !== month || (filters.channel !== 'all' && inv.channel !== filters.channel)) continue;
+      for (const l of inv.lines) {
+        if (l.item !== id) continue;
+        const r = byDay.get(inv.date) || { qty: 0, value: 0, gross: 0, profit: 0, costed: 0, orders: new Set() };
+        r.qty += l.qty; r.value += lineValue(l, basis); r.gross += l.gross;
+        if (l.cost != null) { r.profit += l.net - l.cost; r.costed += l.net; }
+        if (inv.sign > 0) r.orders.add(inv.key);
+        byDay.set(inv.date, r);
+      }
+    }
+    const [y, m] = month.split('-').map(Number);
+    const last = Math.min(new Date(Date.UTC(y, m, 0)).getUTCDate(), month === model.maxDate.slice(0, 7) ? Number(model.maxDate.slice(8, 10)) : 31);
+    const out = [];
+    for (let dd = 1; dd <= last; dd++) {
+      const key = `${month}-${String(dd).padStart(2, '0')}`;
+      const r = byDay.get(key) || { qty: 0, value: 0, gross: 0, profit: 0, costed: 0, orders: new Set() };
+      out.push({ key, dow: DOW[new Date(key + 'T00:00:00Z').getUTCDay()], qty: r.qty, value: r.value, orders: r.orders.size,
+        avgPrice: r.qty ? r.gross / r.qty : null, profit: r.costed ? r.profit : null, margin: r.costed ? r.profit / r.costed : null });
+    }
+    return out;
+  }, [model, filters.channel, basis, id, month]);
+  const sold = rows.filter((r) => r.qty);
+  const chart = rows.map((r) => ({ key: r.key, label: r.key.slice(8), value: r.value, title: `${r.dow} ${longDate(r.key)}`, rows: [['Qty', dec1(r.qty)], [amountLabel(basis), money(r.value)], ['Orders', int(r.orders)]] }));
+  return (
+    <div className="card" style={{ marginTop: 12, borderColor: 'var(--accent)' }}>
+      <div className="card-head"><div><h2>{monthLabel(month)} · day by day</h2><p>{sold.length} of {rows.length} days with sales · {dec1(sold.reduce((t, r) => t + r.qty, 0))} sold · {money(rows.reduce((t, r) => t + r.value, 0))}</p></div>
+        <button className="btn small ghost" onClick={onClose}>Close</button></div>
+      <BarLineChart data={chart} height={180} barLabel={amountLabel(basis)} />
+      <div style={{ marginTop: 10 }}>
+        <DataTable exportName={`item-${id}-${month}-by-day`} rows={rows} defaultSort={{ key: 'key', dir: 'asc' }} pageSize={31}
+          columns={[
+            { key: 'key', label: 'Day', fmt: (v, r) => `${r.dow} ${shortDate(v)}`, csv: (r) => r.key },
+            { key: 'qty', label: 'Qty', align: 'r', fmt: (v) => (v ? dec1(v) : '–'), total: 'sum' },
+            { key: 'value', label: amountLabel(basis), align: 'r', fmt: (v) => (v ? money(v) : '–'), total: 'sum', csv: (r) => r.value.toFixed(2) },
+            { key: 'orders', label: 'Orders', align: 'r', fmt: (v) => (v ? int(v) : '–'), total: 'sum' },
+            { key: 'avgPrice', label: 'Avg price', align: 'r', fmt: (v) => (v == null ? '–' : money2(v)) },
+            ...(hasCosts ? [
+              { key: 'profit', label: 'Gross profit', align: 'r', fmt: (v) => (v == null ? '–' : money(v)), total: 'sum', csv: (r) => (r.profit == null ? '' : r.profit.toFixed(2)) },
+              { key: 'margin', label: 'Margin %', align: 'r', fmt: marginFmt, csv: (r) => (r.margin == null ? '' : (r.margin * 100).toFixed(2)) },
+            ] : []),
+          ]} />
       </div>
     </div>
   );
