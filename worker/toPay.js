@@ -89,8 +89,8 @@ export async function syncToPay(env, h) {
     const acc = accFor(map, accs, r.method);
     // the same bill under a changed row (its date cleared, a column added or deleted): it keeps its bill
     if (!k) {
-      const was = [...known.values()].find((x) => x.status === 'bill' && !current.has(x.key) && !adopted.has(x.key) && fold(x.category) === fold(r.category)
-        && fold(x.description) === fold(r.description) && Math.abs((x.amount || 0) - r.amount) <= 1);
+      const was = [...known.values()].find((x) => x.status === 'bill' && !current.has(x.key) && !adopted.has(x.key) 
+        && fold(x.description) === fold(r.description) && (Math.abs((x.amount || 0) - r.amount) <= 1 || fold(x.category) === fold(r.category)));
       if (was) {
         adopted.add(was.key);
         await db.prepare("UPDATE topay_rows SET status = 'removed', detail = ?, changed_at = ? WHERE key = ?").bind('Row changed in the sheet: its bill moved to the new row.', now, was.key).run();
@@ -123,12 +123,12 @@ export async function syncToPay(env, h) {
   const gone = [...known.values()].filter((k) => k.status === 'bill' && !current.has(k.key) && !adopted.has(k.key)).length;
   const guard = gone > 3;
   if (guard) res.warning = `${gone} bills left the sheet at once: none was marked paid. Check the “to pay” tab (a column added or deleted?), and mark the paid ones in To pay.`;
-  const still = new Set(rows.map((r) => fold(r.category) + '|' + fold(r.description)));
+  const still = new Set(rows.map((r) => fold(r.description)));
   for (const k of known.values()) {
     if (current.has(k.key) || adopted.has(k.key) || ['removed'].includes(k.status)) continue;
     if (k.status === 'bill' && guard) continue;
     if (k.status === 'bill') {
-      if (still.has(fold(k.category) + '|' + fold(k.description))) {
+      if (still.has(fold(k.description))) {
         await db.prepare("UPDATE expenses SET deleted = 1, updated_at = ? WHERE id = ? AND import_ref = ? AND status <> 'paid'").bind(now, k.expense_id, 'topay:' + k.key).run();
         await db.prepare("UPDATE topay_rows SET status = 'removed', detail = ?, changed_at = ? WHERE key = ?").bind(`Changed in the sheet: the old bill #${k.expense_id} was replaced.`, now, k.key).run();
       } else {
