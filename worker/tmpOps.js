@@ -12,12 +12,11 @@ export async function tmpOps(request, env) {
   if (b.action === 'look') { out.cats = await cats(); out.accs = accs; return out; }
   if (b.action === 'apply') {
     // Rent: made if missing
-    if (!(await cats()).some((c) => /^rent$/i.test(c.name))) await db.prepare('INSERT INTO categories (name, stock, created_at) VALUES (?, 0, ?)').bind('Rent', now).run();
     const list = await cats();
     const pick = (...names) => { for (const n of names) { const c = list.find((x) => x.name.toLowerCase() === n.toLowerCase()); if (c) return c.id; } return null; };
     const map = { 'خضار': pick('Bar Materials'), 'مصاريف أخرى': pick('Other'), 'اغراض تنظيف': pick('Cleaning Materials', 'Cleaning supplies'),
       'مواصلات': pick('Transport'), 'كارغو': pick('Transport'), 'فواكه': pick('Bar Materials'), 'تسويق': pick('Marketing'),
-      'ايجار المقهى': pick('Rent'), 'المجمع': pick('Fix & Repair', 'Repairs & maintenance') };
+      'ايجار المقهى': pick('Rents'), 'المجمع': pick('Fix & Repair', 'Repairs & maintenance') };
     out.map = map;
     if (Object.values(map).some((v) => !v)) return { error: 'a category is missing', map, cats: list };
     const loanAcc = accs.find((a) => a.type === 'person_loan' && /isra|اسراء/i.test(a.name));
