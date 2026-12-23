@@ -285,7 +285,10 @@ export async function syncSheet(env, h, opts = {}) {
     if (k && k.status === 'check' && !k.detail?.startsWith('Several')) { await db.prepare('UPDATE sheet_rows SET row_no = ?, seen_at = ? WHERE key = ?').bind(r.row_no, now, r.key).run(); res.check++; continue; }
     const missing = [!r.date && 'no date', !r.amount && (r.usd ? `only a USD amount ($${r.usd}): write the TL amount` : 'no amount'), !r.method && 'no payment method'].filter(Boolean);
     if (missing.length) { await save(r, 'incomplete', { detail: missing.join('; ') }); res.incomplete++; continue; }
-    const cat = catFor(cfg, cats, r.category), acc = accFor(cfg, accs, r.method);
+    let cat = catFor(cfg, cats, r.category), acc = accFor(cfg, accs, r.method);
+    // a category the owner set as a loan (e.g. "دين اسراء"): paid by that person, from her loan account
+    const loan = cfg.loanCats?.[fold(r.category)];
+    if (loan) { acc = Number(loan.account) || acc; cat = Number(loan.category) || cat; }
     if (!cat || !acc) { await save(r, 'unmapped', { detail: [!cat && `category “${r.category || '(empty)'}” is not linked to a category`, !acc && `payment “${r.method}” is not linked to an account`].filter(Boolean).join('; ') }); res.unmapped++; continue; }
     // the same cost already here (entered by hand, from the Notion import or from a Drive invoice)?
     const cands = (await db.prepare(`SELECT e.id, e.name, e.amount, e.date, e.status, e.import_ref, (SELECT i.raw FROM invoices i WHERE i.expense_id = e.id LIMIT 1) AS inv_raw
