@@ -205,6 +205,12 @@ export async function runDriveImport(env, { only = null } = {}) {
     const me = { ...(owner || { id: 0, roles: 'owner' }), name: 'Google Drive (automatic)' };
     const sheet = await h.getSetting(db, 'expenseSheet');
     const proof = !sheet || sheet.enabled !== false;
+    // documents whose cost was deleted (e.g. its row left the expenses sheet): look for their cost again
+    for (const d of (await db.prepare(`SELECT file_id, parsed FROM drive_files d WHERE status IN ('saved', 'matched') AND expense_id IN (SELECT id FROM expenses WHERE deleted = 1)
+        AND NOT EXISTS (SELECT 1 FROM doc_links l JOIN expenses e ON e.id = l.expense_id WHERE l.file_id = d.file_id AND e.deleted = 0)`).all().catch(() => ({ results: [] }))).results) {
+      await db.prepare(`UPDATE drive_files SET status = ?, expense_id = NULL, detail = ? WHERE file_id = ?`).bind(d.parsed ? 'no_cost' : 'unclear',
+        d.parsed ? 'Its cost was deleted: looking for its cost again.' : 'Its cost was deleted: choose its cost again.', d.file_id).run();
+    }
     // documents that had no cost yet: look again (no new reading needed)
     if (proof) {
       for (const d of (await db.prepare("SELECT * FROM drive_files WHERE status = 'no_cost' AND parsed IS NOT NULL").all()).results) {
@@ -334,7 +340,12 @@ async function attachProof(env, db, h, me, r, row) {
   const covered = e.group || [e];
   const linkAll = () => db.batch(covered.map((c) => db.prepare('INSERT OR IGNORE INTO doc_links (file_id, expense_id) VALUES (?, ?)').bind(row.file_id, c.id)));
   const what = e.group ? `${covered.length} rows of the expenses sheet (${covered.map((c) => `#${c.id}`).join(', ')}, together ${r2(covered.reduce((t, c) => t + c.amount, 0))} TL, ${e.date})` : `cost #${e.id} “${e.name}” (${e.amount} TL, ${e.date})`;
-  if (withLines) {
+  // read before and saved as an invoice (its cost was deleted since): the same invoice moves to this cost, nothing added again
+  const before = withLines ? await db.prepare('SELECT id FROM invoices WHERE raw LIKE ? ORDER BY id DESC LIMIT 1').bind(`%"drive":"${row.file_id}"%`).first().catch(() => null) : null;
+  if (before) {
+    await db.prepare('UPDATE invoices SET expense_id = ? WHERE id = ?').bind(e.id, before.id).run();
+    await put(db, { ...base, status: 'saved', expense_id: e.id, invoice_id: before.id, detail: `Attached again to ${what} (its earlier cost was deleted).`, stock: done?.stock || null });
+  } else if (withLines) {
     // every line into the stock: remembered links, name matches, or the AI (one short text request); new items are added
     const auto = await autoStock(env, db, lines, sg.stock);
     const stockLines = auto.lines;

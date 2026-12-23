@@ -101,12 +101,20 @@ export async function importSuppliers(env, h, me) {
   }
   // each supplier's own tab → its items; the tab belongs to the supplier whose code (APP-04) or name word is in its title
   const have = new Set((await db.prepare('SELECT supplier_id, date, item, total FROM supplier_items').all()).results.map((x) => `${x.supplier_id}|${x.date}|${fold(x.item)}|${x.total}`));
-  for (const t of tabs.filter((x) => !SKIP_TABS.test(x.name))) {
-    const csv = await tabCsv(cfg.id, t.gid);
+  const cache = new Map();
+  const csvOf = async (gid) => { if (!cache.has(gid)) cache.set(gid, await tabCsv(cfg.id, gid)); return cache.get(gid); };
+  const supplierOf = (t, csv) => {
     const title = fold([t.name, ...(csv[0] || [])].join(' '));
     const codes = [...title.matchAll(/app-\d+/g)].map((m) => m[0].toUpperCase());
-    const s = list.find((x) => x.code && codes.includes(x.code.toUpperCase()))
+    // the tab's name first (a tab copied from another one keeps the other's code inside)
+    return list.find((x) => x.category && fold(x.category) === fold(t.name))
+      || list.find((x) => words(x.match || defaultMatch(x.name)).some((w) => fold(t.name).includes(w)))
+      || list.find((x) => x.code && codes.includes(x.code.toUpperCase()))
       || list.find((x) => words(x.match || defaultMatch(x.name)).some((w) => title.includes(w)));
+  };
+  for (const t of tabs.filter((x) => !SKIP_TABS.test(x.name))) {
+    const csv = await csvOf(t.gid);
+    const s = supplierOf(t, csv);
     if (!s) { res.tabs.push({ tab: t.name, supplier: null }); continue; }
     let n = 0;
     for (const it of itemRows(csv)) {
@@ -120,7 +128,10 @@ export async function importSuppliers(env, h, me) {
     res.items += n;
     res.tabs.push({ tab: t.name, supplier: s.name, items: n });
   }
-  await h.setSetting(db, 'suppliersImport', { at: now, ok: true, ...res });
+  // the payments written in the supplier tabs → paid costs in Accounting (see supplierPayments.js)
+  const { syncSupplierPayments } = await import('./supplierPayments.js');
+  res.payments = await syncSupplierPayments(env, h, me, { tabs: tabs.filter((x) => !SKIP_TABS.test(x.name)), tabCsv: csvOf, supplierOf });
+  await h.setSetting(db, 'suppliersImport', { at: now, ok: true, ...res, payments: undefined });
   if (me) await h.audit(db, me, 'suppliers.import', { suppliers: res.suppliers, items: res.items });
   return res;
 }
@@ -184,10 +195,12 @@ export async function handleSuppliers({ sub, request, env, me, h }) {
       await db.prepare(`UPDATE expenses SET supplier_id = NULL WHERE supplier_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).run();
       await db.prepare(`DELETE FROM supplier_items WHERE supplier_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).run();
     }
+    const { undoSupplierPayments } = await import('./supplierPayments.js');
+    const pays = await undoSupplierPayments(db, now);
     await db.prepare("DELETE FROM suppliers WHERE source = 'sheet'").run();
     await h.setSetting(db, 'suppliersImport', null);
-    await h.audit(db, me, 'suppliers.undo', { suppliers: ids.length, items: items.meta.changes });
-    return h.json({ ok: true, suppliers: ids.length, items: items.meta.changes });
+    await h.audit(db, me, 'suppliers.undo', { suppliers: ids.length, items: items.meta.changes, payments: pays });
+    return h.json({ ok: true, suppliers: ids.length, items: items.meta.changes, payments: pays });
   }
   if (!sub && m === 'POST') {
     const v = fields(await h.body(request));

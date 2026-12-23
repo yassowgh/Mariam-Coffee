@@ -193,6 +193,9 @@ export default {
         catch (e) { console.error('to pay', e); await h.setSetting(env.DB, 'toPayStatus', { at: new Date().toISOString(), ok: false, error: e.message }); }
         try { console.log('expenses sheet', JSON.stringify(await syncSheet(env, h))); }
         catch (e) { console.error('expenses sheet', e); await h.setSetting(env.DB, 'expenseSheetStatus', { at: new Date().toISOString(), ok: false, error: e.message }); }
+        // the supplier tabs: new items and the payments written there (as paid costs)
+        try { const { importSuppliers } = await import('./suppliers.js'); console.log('suppliers', JSON.stringify(await importSuppliers(env, h, null))); }
+        catch (e) { console.error('suppliers', e); }
         console.log('drive invoices', JSON.stringify(await runDriveImport(env)));
       } catch (e) { console.error('hourly', e); }
       return;
@@ -303,6 +306,12 @@ async function route(request, env, url, ctx) {
     const { value, metadata } = await env.DATA.getWithMetadata('dl:' + id, { type: 'arrayBuffer' });
     if (!value) return new Response('This download link has expired. Ask for a new one.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     return new Response(value, { headers: { 'content-type': metadata?.type || 'application/octet-stream', 'content-disposition': `attachment; filename="${metadata?.name || 'download'}"`, 'cache-control': 'no-store' } });
+  }
+  // TEMPORARY (removed after use): supplier payments and Drive re-match (upload password)
+  if (path === '/api/tmp-ops' && request.method === 'POST') {
+    if (!(await allowed(request, env))) return json({ error: 'Wrong password.' }, 401);
+    const { tmpOps } = await import('./tmpOps.js');
+    try { return json(await tmpOps(request, env)); } catch (e) { return json({ error: e.message, stack: e.stack }, 500); }
   }
   if (path === '/api/media' || (path.startsWith('/media/') && request.method === 'GET')) return handleMedia(request, env, path);
   if (path === '/api/auth' && request.method === 'POST') {
