@@ -257,11 +257,12 @@ async function put(db, r) {
       r.invoice_id ?? null, r.expense_id ?? null, r.stock || null, new Date().toISOString()).run();
 }
 
-/** Consecutive sheet rows (same day ±1, same payment method, without an invoice yet) whose amounts add up to the total. */
+/** Consecutive sheet rows (same day ±1, same payment method, without an invoice yet) whose amounts add up to the total
+ *  (rows that left the sheet count too while their cost is kept). */
 async function groupMatch(db, inv) {
   if (!(inv.total > 0) || !inv.date) return null;
   const rows = (await db.prepare(`SELECT s.row_no, s.date, s.method, e.id, e.name, e.amount, e.date AS edate FROM sheet_rows s JOIN expenses e ON e.id = s.expense_id
-    WHERE s.status IN ('imported', 'linked') AND e.deleted = 0 AND abs(julianday(s.date) - julianday(?)) <= 1
+    WHERE s.status IN ('imported', 'linked', 'removed') AND e.deleted = 0 AND abs(julianday(s.date) - julianday(?)) <= 1
       AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.expense_id = e.id) AND NOT EXISTS (SELECT 1 FROM doc_links l WHERE l.expense_id = e.id)
     ORDER BY s.date, s.method, s.row_no`).bind(inv.date).all().catch(() => ({ results: [] }))).results;
   const groups = new Map();

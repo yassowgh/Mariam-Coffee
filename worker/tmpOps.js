@@ -2,6 +2,13 @@
 export async function tmpOps(request, env) {
   const db = env.DB;
   const b = await request.json().catch(() => ({}));
+  if (b.action === 'drive') {
+    const { runDriveImport } = await import('./driveInvoices.js');
+    const drive = await runDriveImport(env);
+    const docs = (await db.prepare(`SELECT status, COUNT(*) AS n FROM drive_files GROUP BY status`).all()).results;
+    const d23 = (await db.prepare(`SELECT name, status, total, detail FROM drive_files WHERE total IN (1320, 3271.28)`).all()).results;
+    return { drive, docs, d23 };
+  }
   if (b.action !== 'make') return { error: 'unknown action' };
   const now = new Date().toISOString();
   const cat = async (n) => (await db.prepare('SELECT id FROM categories WHERE name = ?').bind(n).first())?.id;
